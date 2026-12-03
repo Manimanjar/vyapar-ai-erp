@@ -5,6 +5,13 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-03
+
+### Added
+- Added core PostgreSQL schema in `supabase/migrations/0001_core_schema.sql` with custom enums, `NUMERIC(12,2)` monetary columns, integer base-unit inventory, and lookup indexes.
+- Added Row-Level Security policies (`user_has_shop_role`), DELETE blocks on financial/audit tables, and atomic `SECURITY DEFINER` RPCs (`create_sale_invoice`, `void_invoice_and_credit_note`, `commit_purchase_bill`, `record_party_payment`, `get_public_catalog`, `submit_b2b_order`) in `supabase/migrations/0002_rls_and_rpcs.sql`.
+- Added strict TypeScript database and RPC types in `src/types/database.ts`.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

@@ -6,3 +6,9 @@
 - **Static Export**: Configured `output: 'export'`, `images: { unoptimized: true }`, and `trailingSlash: true` in `next.config.ts`. Verified no `middleware.ts` or `src/app/api/**` routes exist.
 - **Branding & Licensing**: Centralized app metadata in `src/config/brand.ts` and added MIT `LICENSE` for `Mani PP`.
 - **Guardrails & CI**: Added `.gitignore`, `.env.example`, `ErrorBoundary`, `src/lib/errors.ts`, and GitHub Actions CI workflow (`.github/workflows/ci.yml`).
+
+## 2026-12-03 — v0.2.0 ACID Postgres Schema, RLS & Core RPCs
+
+- **Schema (`0001_core_schema.sql`)**: Defined 7 custom enums, 14 tables (`shops`, `shop_sequences`, `users_roles`, `parties`, `products`, `batches`, `invoices`, `invoice_items`, `credit_notes`, `ledger_entries`, `sales_orders`, `deliveries`, `ai_scan_logs`, `audit_logs`), and composite indexes.
+- **RLS & RPCs (`0002_rls_and_rpcs.sql`)**: Enabled RLS across all tables, blocked `DELETE` on immutable ledger/invoice/credit-note/audit tables, and implemented atomic `SECURITY DEFINER` RPCs with FEFO batch allocation, idempotency replay, and gapless GST invoice numbering.
+- **TypeScript Types (`src/types/database.ts`)**: Added strict interfaces for all tables, enums, and RPC input/output contracts.
