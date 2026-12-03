@@ -5,6 +5,13 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-03
+
+### Added
+- Added `supabase/migrations/0003_security_and_settings.sql` with `shop_snapshot` on `invoices`, printer settings on `shops`, service-role-only `shop_ai_settings` vault, immutability triggers on `ledger_entries`/`audit_logs`/`credit_notes`/`invoices`/`invoice_items`, anti-privilege-escalation trigger on `users_roles`, and 15-minute phone rate limiting on `submit_b2b_order`.
+- Added Deno Edge Function `supabase/functions/manage-ai-config/index.ts` with JWT + owner/admin verification, SSRF-guarded `baseUrl` validation, and `AES-GCM` API key encryption.
+- Updated `src/types/database.ts` with `ShopSnapshot`, printer settings, and AI config metadata types.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

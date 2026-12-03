@@ -35,6 +35,8 @@ export interface Shop {
   upi_id: string | null;
   show_brand_footer: boolean;
   daily_ai_scan_limit: number;
+  printer_paper_width: 58 | 80;
+  auto_print_pos: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -110,6 +112,16 @@ export interface Batch {
   updated_at: string;
 }
 
+export interface ShopSnapshot {
+  name: string;
+  gstin: string | null;
+  state_code: string;
+  address: string | null;
+  phone: string | null;
+  upi_id: string | null;
+  show_brand_footer: boolean;
+}
+
 export interface Invoice {
   id: string;
   shop_id: string;
@@ -120,6 +132,7 @@ export interface Invoice {
   party_name_snapshot: string;
   party_gstin_snapshot: string | null;
   party_state_code: string | null;
+  shop_snapshot?: ShopSnapshot;
   invoice_date: string;
   subtotal: number;
   discount_total: number;
@@ -375,4 +388,27 @@ export interface SubmitB2bOrderResult {
   order_id: string;
   estimated_total: number;
   status: OrderStatus;
+}
+
+// ============================================================================
+// AI Config Vault Types
+// ============================================================================
+
+export type AiProvider = "gemini" | "openrouter" | "groq" | "custom";
+
+export interface AiConfigMetadata {
+  provider: AiProvider;
+  baseUrl: string | null;
+  model: string;
+  hasCustomKey: boolean;
+  keyLast4: string | null;
+  usingFallbackDefault: boolean;
+}
+
+export interface UpsertAiConfigPayload {
+  shop_id: string;
+  provider: AiProvider;
+  baseUrl?: string | null;
+  model: string;
+  apiKey?: string;
 }

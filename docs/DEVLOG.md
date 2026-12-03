@@ -19,3 +19,9 @@
 - **Zod Validators (`src/lib/validators/`)**: Added strict schemas for shop metadata, inventory/batches/CSV, billing/credit notes/payments, and field/B2B orders.
 - **Offline Sync (`src/lib/offline/`)**: Implemented Dexie IndexedDB local caches + FIFO `syncQueue` with `idempotencyKey` deduplication and immediate `conflict` state transition on `INSUFFICIENT_STOCK` / `BATCH_EXPIRED`.
 - **Testing & CI**: Added Vitest suite (`tests/unit/*.test.ts`) and wired `npm test` into `.github/workflows/ci.yml`.
+
+## 2026-12-03 — v0.4.0 Security Hardening, Immutability & BYOK Vault
+
+- **Database Hardening (`0003_security_and_settings.sql`)**: Froze `shop_snapshot` at billing time in `create_sale_invoice`, added `shop_ai_settings` (RLS enabled with zero direct client policies), added immutability triggers blocking tampering on `ledger_entries`, `audit_logs`, `credit_notes`, `invoice_items`, and posted `invoices`, added owner-only escalation guard on `users_roles`, and added 15-minute anti-spam rate limiting to `submit_b2b_order`.
+- **Encrypted BYOK Edge Function (`manage-ai-config/index.ts`)**: Added JWT-authenticated, SSRF-guarded, `AES-GCM` encrypted AI provider configuration endpoint.
+- **Types (`src/types/database.ts`)**: Added `ShopSnapshot`, printer settings, and AI config metadata contracts.
