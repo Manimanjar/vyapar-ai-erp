@@ -1,0 +1,213 @@
+import {
+  createDraftInvoiceNo,
+  offlineDb,
+  type SyncOperationType,
+  type SyncPayload,
+  type SyncQueueItem,
+  type VyaparOfflineDB,
+} from "@/lib/offline/db";
+
+export interface SyncSummary {
+  processed: number;
+  synced: number;
+  conflicts: number;
+  failed: number;
+  pendingCount: number;
+  conflictCount: number;
+}
+
+export interface SyncExecutionError {
+  code?: string;
+  message: string;
+}
+
+export type SyncExecutor = (item: SyncQueueItem) => Promise<void>;
+
+export type SyncStateListener = (summary: SyncSummary) => void;
+
+const CONFLICT_ERROR_CODES = new Set([
+  "INSUFFICIENT_STOCK",
+  "BATCH_EXPIRED",
+  "EXPIRED_BATCH",
+]);
+
+function extractErrorDetails(error: unknown): {
+  code: string;
+  message: string;
+} {
+  if (error instanceof Error) {
+    const rawMsg = error.message;
+    for (const conflictCode of CONFLICT_ERROR_CODES) {
+      if (rawMsg.includes(conflictCode)) {
+        return { code: conflictCode, message: rawMsg };
+      }
+    }
+    const maybeCode = (error as { code?: unknown }).code;
+    return {
+      code: typeof maybeCode === "string" ? maybeCode : "SYNC_ERROR",
+      message: rawMsg,
+    };
+  }
+  if (typeof error === "object" && error !== null) {
+    const record = error as { code?: unknown; message?: unknown };
+    const message =
+      typeof record.message === "string" ? record.message : "Unknown sync error";
+    const code =
+      typeof record.code === "string" ? record.code : "SYNC_ERROR";
+    return { code, message };
+  }
+  return { code: "SYNC_ERROR", message: String(error) };
+}
+
+export class OfflineSyncEngine {
+  private readonly db: VyaparOfflineDB;
+  private readonly maxRetries: number;
+  private readonly listeners = new Set<SyncStateListener>();
+  private isProcessing = false;
+
+  constructor(db: VyaparOfflineDB = offlineDb, maxRetries = 5) {
+    this.db = db;
+    this.maxRetries = maxRetries;
+  }
+
+  subscribe(listener: SyncStateListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitState(summary: SyncSummary): void {
+    for (const listener of this.listeners) {
+      listener(summary);
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent<SyncSummary>("vyapar:sync-state", { detail: summary })
+      );
+    }
+  }
+
+  async enqueue(
+    operationType: SyncOperationType,
+    payload: SyncPayload,
+    idempotencyKey: string = crypto.randomUUID()
+  ): Promise<SyncQueueItem> {
+    const existing = await this.db.syncQueue
+      .where("idempotencyKey")
+      .equals(idempotencyKey)
+      .first();
+    if (existing) {
+      return existing;
+    }
+
+    const item: SyncQueueItem = {
+      idempotencyKey,
+      draftInvoiceNo: createDraftInvoiceNo(idempotencyKey),
+      operationType,
+      payload,
+      status: "pending",
+      errorCode: null,
+      errorMessage: null,
+      retryCount: 0,
+      createdAt: Date.now(),
+    };
+
+    const id = await this.db.syncQueue.add(item);
+    return { ...item, id };
+  }
+
+  async getCounts(): Promise<{ pendingCount: number; conflictCount: number }> {
+    const pendingCount = await this.db.syncQueue
+      .where("status")
+      .equals("pending")
+      .count();
+    const conflictCount = await this.db.syncQueue
+      .where("status")
+      .equals("conflict")
+      .count();
+    return { pendingCount, conflictCount };
+  }
+
+  async processQueue(executor: SyncExecutor): Promise<SyncSummary> {
+    if (this.isProcessing) {
+      const counts = await this.getCounts();
+      return {
+        processed: 0,
+        synced: 0,
+        conflicts: 0,
+        failed: 0,
+        ...counts,
+      };
+    }
+
+    this.isProcessing = true;
+    let processed = 0;
+    let synced = 0;
+    let conflicts = 0;
+    let failed = 0;
+
+    try {
+      const pendingItems = await this.db.syncQueue
+        .where("status")
+        .equals("pending")
+        .sortBy("createdAt");
+
+      for (const item of pendingItems) {
+        if (item.id === undefined) {
+          continue;
+        }
+        processed += 1;
+
+        await this.db.syncQueue.update(item.id, { status: "syncing" });
+
+        try {
+          await executor(item);
+          await this.db.syncQueue.delete(item.id);
+          synced += 1;
+        } catch (err: unknown) {
+          const { code, message } = extractErrorDetails(err);
+          const isConflict =
+            CONFLICT_ERROR_CODES.has(code) ||
+            Array.from(CONFLICT_ERROR_CODES).some((c) => message.includes(c));
+
+          if (isConflict) {
+            await this.db.syncQueue.update(item.id, {
+              status: "conflict",
+              errorCode: code,
+              errorMessage: message,
+            });
+            conflicts += 1;
+          } else {
+            const nextRetry = item.retryCount + 1;
+            const nextStatus = nextRetry >= this.maxRetries ? "failed" : "pending";
+            await this.db.syncQueue.update(item.id, {
+              status: nextStatus,
+              errorCode: code,
+              errorMessage: message,
+              retryCount: nextRetry,
+            });
+            if (nextStatus === "failed") {
+              failed += 1;
+            }
+          }
+        }
+      }
+
+      const counts = await this.getCounts();
+      const summary: SyncSummary = {
+        processed,
+        synced,
+        conflicts,
+        failed,
+        ...counts,
+      };
+      this.emitState(summary);
+      return summary;
+    } finally {
+      this.isProcessing = false;
+    }
+  }
+}
+
+export const syncEngine = new OfflineSyncEngine();

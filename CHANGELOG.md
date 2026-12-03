@@ -5,6 +5,15 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- Added `decimal.js` GST & pack/loose financial math engine in `src/lib/math/gstEngine.ts` (`toBaseUnits`, `formatBaseUnits`, `calculateLineItem`, `calculateInvoiceTotals`, `getIndianFYCode`).
+- Added strict Zod validators in `src/lib/validators/{shop,inventory,billing,field}.ts` for GSTIN, state codes, UPI IDs, inventory CSV rows, invoices, credit notes, payments, and field/B2B orders.
+- Added Dexie.js IndexedDB store (`src/lib/offline/db.ts`) and conflict-safe FIFO sync engine (`src/lib/offline/syncEngine.ts`).
+- Added Vitest configuration (`vitest.config.ts`) and unit tests in `tests/unit/{gstEngine,validators,syncEngine}.test.ts`.
+- Updated `.github/workflows/ci.yml` to run `npm test`.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
