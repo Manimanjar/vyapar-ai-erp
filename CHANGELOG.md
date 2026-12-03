@@ -5,6 +5,16 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.5] - 2026-12-03
+
+### Added
+- Added `supabase/migrations/0004_team_storage_and_stock_rpc.sql` with shop `invite_code`, `regenerate_shop_invite_code`, `join_shop_by_invite_code`, `adjust_batch_stock`, and private `pod-photos` storage bucket RLS.
+- Added `@supabase/supabase-js` client (`src/lib/supabase/client.ts`) with graceful missing-env handling.
+- Added Tailwind UI primitives in `src/components/ui/` (`Badge`, `Button`, `Card`, `Input`, `Modal`, `Select`, `Table`, `Tabs`, `ToastContainer`).
+- Added `AuthContext`, `RoleGuard`, `PinLockOverlay`, and salted SHA-256 local PIN lock (`src/lib/auth/pinLock.ts`) with full local wipe on logout.
+- Added responsive 6-role `AppShell` (`src/components/layout/AppShell.tsx`) with active route registry (`src/config/navigation.ts`), live Online/Offline pill, and working Sync Now button (`src/lib/offline/supabaseExecutor.ts`).
+- Built `/login`, `/onboarding` (Create Shop & Join via Invite Code), `/sync-conflicts`, `/settings` (Shop & Printer, AI BYOK Vault, Team & Roles, Security PIN, About Mani PP), and smart root router `/`.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added

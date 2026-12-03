@@ -25,3 +25,9 @@
 - **Database Hardening (`0003_security_and_settings.sql`)**: Froze `shop_snapshot` at billing time in `create_sale_invoice`, added `shop_ai_settings` (RLS enabled with zero direct client policies), added immutability triggers blocking tampering on `ledger_entries`, `audit_logs`, `credit_notes`, `invoice_items`, and posted `invoices`, added owner-only escalation guard on `users_roles`, and added 15-minute anti-spam rate limiting to `submit_b2b_order`.
 - **Encrypted BYOK Edge Function (`manage-ai-config/index.ts`)**: Added JWT-authenticated, SSRF-guarded, `AES-GCM` encrypted AI provider configuration endpoint.
 - **Types (`src/types/database.ts`)**: Added `ShopSnapshot`, printer settings, and AI config metadata contracts.
+
+## 2026-12-03 — v0.4.5 Auth, 6-Role Shell, Invite Flow & Settings
+
+- **Migrations (`0004_team_storage_and_stock_rpc.sql`)**: Added 8-char `invite_code` on `shops`, `regenerate_shop_invite_code`, `join_shop_by_invite_code`, `adjust_batch_stock`, and `pod-photos` private storage bucket policies.
+- **UI Primitives & Shell**: Built `src/components/ui/*`, `AuthContext`, `RoleGuard`, `PinLockOverlay`, and `AppShell` with active-route registry (`src/config/navigation.ts`) and wired `Sync Now` button.
+- **Screens**: Built `/login`, `/onboarding`, `/sync-conflicts`, `/settings`, and smart root `/` router with zero dead buttons or 404 nav links.

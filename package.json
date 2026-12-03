@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "decimal.js": "^10.6.0",
     "dexie": "^4.4.7",
     "lucide-react": "^0.511.0",

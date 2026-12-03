@@ -37,6 +37,7 @@ export interface Shop {
   daily_ai_scan_limit: number;
   printer_paper_width: 58 | 80;
   auto_print_pos: boolean;
+  invite_code?: string | null;
   created_at: string;
   updated_at: string;
 }

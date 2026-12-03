@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { APP_NAME, APP_TAGLINE } from "@/config/brand";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { AuthProvider } from "@/context/AuthContext";
+import { PinLockOverlay } from "@/components/auth/PinLockOverlay";
 
 export const metadata: Metadata = {
   title: APP_NAME,
@@ -14,9 +16,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" className="dark">
       <body className="min-h-screen bg-slate-950 text-slate-100 antialiased">
-        <ErrorBoundary>{children}</ErrorBoundary>
+        <ErrorBoundary>
+          <AuthProvider>
+            <PinLockOverlay />
+            {children}
+          </AuthProvider>
+        </ErrorBoundary>
       </body>
     </html>
   );
