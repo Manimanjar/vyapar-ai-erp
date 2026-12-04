@@ -21,6 +21,14 @@ export default function RootRouterPage() {
       router.replace("/onboarding/");
       return;
     }
+    if (
+      roleAssignment.role === "owner" ||
+      roleAssignment.role === "admin" ||
+      roleAssignment.role === "staff"
+    ) {
+      router.replace("/inventory/");
+      return;
+    }
     router.replace("/settings/");
   }, [isConfigured, isLoading, user, roleAssignment, router]);
 

@@ -1,5 +1,5 @@
 import type React from "react";
-import { AlertTriangle, Settings } from "lucide-react";
+import { AlertTriangle, Boxes, Settings } from "lucide-react";
 import type { UserRole } from "@/types/database";
 
 export interface NavItem {
@@ -10,6 +10,12 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: NavItem[] = [
+  {
+    href: "/inventory/",
+    label: "Inventory",
+    icon: Boxes,
+    roles: ["owner", "admin", "staff"],
+  },
   {
     href: "/sync-conflicts/",
     label: "Sync Conflicts",

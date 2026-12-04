@@ -5,6 +5,15 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-04
+
+### Added
+- Added reusable camera (`src/components/barcode/BarcodeScannerModal.tsx` via `html5-qrcode`) and USB/Bluetooth keyboard-wedge (`src/hooks/useBarcodeScanner.ts`) barcode scanning.
+- Added Party service (`src/lib/services/partyService.ts`) and reusable `QuickPartyModal` (`src/components/parties/QuickPartyModal.tsx`).
+- Added Smart FEFO Inventory service (`src/lib/services/inventoryService.ts`) with dynamic expiry status (`EXPIRED`, `EXPIRING_30/60/90`, `HEALTHY`, `LOW_STOCK`).
+- Built `/inventory` screen (`src/app/inventory/page.tsx`) with camera/gun search, filter chips, Add/Edit Product modal, FEFO Batch modal with `adjust_batch_stock` RPC & expired batch lock, and CSV Import/Export (`src/lib/inventory/csv.ts`, `src/components/inventory/CsvImportModal.tsx`).
+- Added unit tests in `tests/unit/inventoryCsv.test.ts`.
+
 ## [0.4.5] - 2026-12-03
 
 ### Added

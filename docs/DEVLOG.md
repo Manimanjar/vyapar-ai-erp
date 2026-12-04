@@ -31,3 +31,9 @@
 - **Migrations (`0004_team_storage_and_stock_rpc.sql`)**: Added 8-char `invite_code` on `shops`, `regenerate_shop_invite_code`, `join_shop_by_invite_code`, `adjust_batch_stock`, and `pod-photos` private storage bucket policies.
 - **UI Primitives & Shell**: Built `src/components/ui/*`, `AuthContext`, `RoleGuard`, `PinLockOverlay`, and `AppShell` with active-route registry (`src/config/navigation.ts`) and wired `Sync Now` button.
 - **Screens**: Built `/login`, `/onboarding`, `/sync-conflicts`, `/settings`, and smart root `/` router with zero dead buttons or 404 nav links.
+
+## 2026-12-04 — v0.5.0 Barcode Scanner, Party Service & FEFO Inventory
+
+- **Barcode Infrastructure**: Added `BarcodeScannerModal` (`html5-qrcode` with torch/camera switch, beep, and stream teardown) and `useBarcodeScanner` keyboard-wedge hook.
+- **Party & Inventory Services**: Added Supabase + Dexie sync services for `parties`, `products`, and `batches` with FEFO sorting and expiry classification.
+- **Inventory UI & CSV**: Built `/inventory` (registered in `src/config/navigation.ts`) with Product/Batch modals, `QuickPartyModal`, `adjust_batch_stock` RPC integration, and Zod-validated CSV bulk import/export (`tests/unit/inventoryCsv.test.ts`).
