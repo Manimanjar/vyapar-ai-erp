@@ -5,8 +5,10 @@ import { useRouter } from "next/navigation";
 import Decimal from "decimal.js";
 import {
   AlertTriangle,
+  Bluetooth,
   Camera,
   CheckCircle2,
+  FileDown,
   MessageCircle,
   Plus,
   Printer,
@@ -16,6 +18,7 @@ import {
 } from "lucide-react";
 import { RoleGuard } from "@/components/auth/RoleGuard";
 import { BarcodeScannerModal } from "@/components/barcode/BarcodeScannerModal";
+import { ThermalReceipt } from "@/components/invoice/ThermalReceipt";
 import { AppShell } from "@/components/layout/AppShell";
 import { QuickPartyModal } from "@/components/parties/QuickPartyModal";
 import {
@@ -41,6 +44,13 @@ import {
   submitSaleInvoice,
   type SubmitInvoiceOutcome,
 } from "@/lib/services/billingService";
+import { downloadGstInvoicePdf } from "@/lib/invoice/pdfGenerator";
+import { buildUpiUri } from "@/lib/invoice/upiQr";
+import {
+  isWebBluetoothSupported,
+  printEscPosOverBluetooth,
+} from "@/lib/printer/bluetoothPrinter";
+import { buildEscPosReceipt } from "@/lib/printer/escpos";
 import {
   getBatchExpiryStatus,
   listInventoryWithBatches,
@@ -749,10 +759,106 @@ export default function BillingPage() {
                 <Button
                   type="button"
                   variant="secondary"
+                  onClick={async () => {
+                    if (!isWebBluetoothSupported()) {
+                      pushToast(
+                        "info",
+                        "Web Bluetooth unavailable; opening Wi-Fi/System print."
+                      );
+                      window.print();
+                      return;
+                    }
+                    try {
+                      const upiUri = shop?.upi_id
+                        ? buildUpiUri({
+                            upiId: shop.upi_id,
+                            shopName: shop.name,
+                            amount: outcome.grandTotal,
+                            invoiceNo: outcome.invoiceNo,
+                          })
+                        : null;
+                      const bytes = buildEscPosReceipt({
+                        paperWidth: shop?.printer_paper_width ?? 80,
+                        shopName: shop?.name ?? "VyaparAI ERP",
+                        shopGstin: shop?.gstin,
+                        shopPhone: shop?.phone,
+                        invoiceNo: outcome.invoiceNo,
+                        invoiceDate: new Date().toISOString().slice(0, 10),
+                        partyName: selectedParty?.name ?? "Walk-in Cash",
+                        items: cart.map((l, idx) => ({
+                          name: l.product.name,
+                          qtyLabel: `${toBaseUnits(l.packs, l.loose, l.product.conversion_factor)} ${l.product.loose_unit}`,
+                          amount: totals.lines[idx]?.lineTotal ?? "0.00",
+                        })),
+                        subtotal: totals.subtotal,
+                        cgstTotal: totals.cgstTotal,
+                        sgstTotal: totals.sgstTotal,
+                        igstTotal: totals.igstTotal,
+                        roundOff: totals.roundOff,
+                        grandTotal: totals.grandTotal,
+                        upiUri,
+                        showBrandFooter: shop?.show_brand_footer ?? true,
+                      });
+                      await printEscPosOverBluetooth(bytes);
+                      pushToast("success", "Sent to Bluetooth thermal printer.");
+                    } catch (err) {
+                      pushToast(
+                        "error",
+                        err instanceof Error
+                          ? err.message
+                          : "Bluetooth print failed"
+                      );
+                    }
+                  }}
+                >
+                  <Bluetooth className="h-4 w-4" />
+                  Bluetooth Print
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
                   onClick={() => window.print()}
                 >
                   <Printer className="h-4 w-4" />
-                  Print Receipt
+                  Wi-Fi Thermal Print
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() =>
+                    void downloadGstInvoicePdf({
+                      shopName: shop?.name ?? "VyaparAI ERP",
+                      shopGstin: shop?.gstin,
+                      shopStateCode: shop?.state_code ?? "27",
+                      shopAddress: shop?.address,
+                      shopPhone: shop?.phone,
+                      shopUpiId: shop?.upi_id,
+                      showBrandFooter: shop?.show_brand_footer ?? true,
+                      invoiceNo: outcome.invoiceNo,
+                      invoiceDate: new Date().toISOString().slice(0, 10),
+                      partyName: selectedParty?.name ?? "Walk-in Cash",
+                      partyGstin: selectedParty?.gstin,
+                      partyStateCode: selectedParty?.state_code,
+                      items: cart.map((l, idx) => ({
+                        name: l.product.name,
+                        hsn: l.product.hsn_code ?? "—",
+                        qtyLabel: `${toBaseUnits(l.packs, l.loose, l.product.conversion_factor)} ${l.product.loose_unit}`,
+                        rate: l.unitRateBase,
+                        taxableValue: totals.lines[idx]?.taxableValue ?? "0.00",
+                        gstAmount: totals.lines[idx]?.taxTotal ?? "0.00",
+                        lineTotal: totals.lines[idx]?.lineTotal ?? "0.00",
+                      })),
+                      subtotal: totals.subtotal,
+                      cgstTotal: totals.cgstTotal,
+                      sgstTotal: totals.sgstTotal,
+                      igstTotal: totals.igstTotal,
+                      roundOff: totals.roundOff,
+                      grandTotal: totals.grandTotal,
+                    })
+                  }
+                >
+                  <FileDown className="h-4 w-4" />
+                  A4 GST PDF
                 </Button>
                 <Button
                   type="button"
@@ -788,6 +894,31 @@ export default function BillingPage() {
             </div>
           ) : null}
         </Modal>
+
+        {outcome ? (
+          <ThermalReceipt
+            paperWidth={shop?.printer_paper_width ?? 80}
+            shopName={shop?.name ?? "VyaparAI ERP"}
+            shopGstin={shop?.gstin}
+            shopPhone={shop?.phone}
+            shopUpiId={shop?.upi_id}
+            showBrandFooter={shop?.show_brand_footer ?? true}
+            invoiceNo={outcome.invoiceNo}
+            invoiceDate={new Date().toISOString().slice(0, 10)}
+            partyName={selectedParty?.name ?? "Walk-in Cash"}
+            items={cart.map((l, idx) => ({
+              name: l.product.name,
+              qtyLabel: `${toBaseUnits(l.packs, l.loose, l.product.conversion_factor)} ${l.product.loose_unit}`,
+              amount: totals.lines[idx]?.lineTotal ?? "0.00",
+            }))}
+            subtotal={totals.subtotal}
+            cgstTotal={totals.cgstTotal}
+            sgstTotal={totals.sgstTotal}
+            igstTotal={totals.igstTotal}
+            roundOff={totals.roundOff}
+            grandTotal={totals.grandTotal}
+          />
+        ) : null}
 
         <BarcodeScannerModal
           open={scannerOpen}

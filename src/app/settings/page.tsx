@@ -26,6 +26,11 @@ import {
 } from "@/config/brand";
 import { useAuth } from "@/context/AuthContext";
 import { clearPinLock, setPinLock } from "@/lib/auth/pinLock";
+import {
+  isWebBluetoothSupported,
+  printEscPosOverBluetooth,
+} from "@/lib/printer/bluetoothPrinter";
+import { buildEscPosReceipt } from "@/lib/printer/escpos";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { shopSchema } from "@/lib/validators/shop";
 import type {
@@ -455,7 +460,57 @@ export default function SettingsPage() {
                   />
                   <span>Show VyaparAI ERP footer on printed invoices</span>
                 </label>
-                <div className="flex justify-end">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={async () => {
+                      const bytes = buildEscPosReceipt({
+                        paperWidth: paperWidth === "58" ? 58 : 80,
+                        shopName: shopName || APP_NAME,
+                        shopGstin: gstin || null,
+                        shopPhone: shop?.phone,
+                        invoiceNo: "TEST-0001",
+                        invoiceDate: new Date().toISOString().slice(0, 10),
+                        partyName: "Test Print",
+                        items: [
+                          {
+                            name: "VyaparAI Sample Item",
+                            qtyLabel: "1 UNIT",
+                            amount: "100.00",
+                          },
+                        ],
+                        subtotal: "100.00",
+                        cgstTotal: "0.00",
+                        sgstTotal: "0.00",
+                        igstTotal: "0.00",
+                        roundOff: "0.00",
+                        grandTotal: "100.00",
+                        showBrandFooter,
+                      });
+                      if (!isWebBluetoothSupported()) {
+                        pushToast(
+                          "info",
+                          "Web Bluetooth unavailable; opening system print."
+                        );
+                        window.print();
+                        return;
+                      }
+                      try {
+                        await printEscPosOverBluetooth(bytes);
+                        pushToast("success", "Test slip sent via Bluetooth.");
+                      } catch (err) {
+                        pushToast(
+                          "error",
+                          err instanceof Error
+                            ? err.message
+                            : "Bluetooth test print failed"
+                        );
+                      }
+                    }}
+                  >
+                    Test Wireless Printer
+                  </Button>
                   <Button type="submit" loading={savingShop}>
                     Save Shop Settings
                   </Button>

@@ -3,8 +3,16 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft, Ban, Printer } from "lucide-react";
+import {
+  ArrowLeft,
+  Ban,
+  Bluetooth,
+  FileDown,
+  MessageCircle,
+  Printer,
+} from "lucide-react";
 import { RoleGuard } from "@/components/auth/RoleGuard";
+import { ThermalReceipt } from "@/components/invoice/ThermalReceipt";
 import { AppShell } from "@/components/layout/AppShell";
 import {
   Badge,
@@ -18,8 +26,16 @@ import {
   type ToastType,
 } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { downloadGstInvoicePdf } from "@/lib/invoice/pdfGenerator";
+import { buildUpiUri } from "@/lib/invoice/upiQr";
 import { getIndianFYCode } from "@/lib/math/gstEngine";
 import {
+  isWebBluetoothSupported,
+  printEscPosOverBluetooth,
+} from "@/lib/printer/bluetoothPrinter";
+import { buildEscPosReceipt } from "@/lib/printer/escpos";
+import {
+  buildWhatsAppReceiptUrl,
   getInvoiceDetail,
   voidInvoice,
   type InvoiceDetailData,
@@ -126,7 +142,68 @@ function InvoiceDetailContent() {
           <ArrowLeft className="h-4 w-4" />
           Back to Invoices
         </Link>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={async () => {
+              if (!isWebBluetoothSupported()) {
+                pushToast(
+                  "info",
+                  "Web Bluetooth unavailable; opening Wi-Fi/System print."
+                );
+                window.print();
+                return;
+              }
+              try {
+                const upiId = shopSnap?.upi_id ?? shop?.upi_id;
+                const sName = shopSnap?.name ?? shop?.name ?? "VyaparAI ERP";
+                const bytes = buildEscPosReceipt({
+                  paperWidth: shop?.printer_paper_width ?? 80,
+                  shopName: sName,
+                  shopGstin: shopSnap?.gstin ?? shop?.gstin,
+                  shopPhone: shopSnap?.phone ?? shop?.phone,
+                  invoiceNo: invoice.invoice_no,
+                  invoiceDate: invoice.invoice_date,
+                  partyName: invoice.party_name_snapshot,
+                  items: items.map((it) => ({
+                    name: it.product_name_snapshot,
+                    qtyLabel: `${it.qty_base}`,
+                    amount: Number(it.line_total).toFixed(2),
+                  })),
+                  subtotal: Number(invoice.subtotal).toFixed(2),
+                  cgstTotal: Number(invoice.cgst_total).toFixed(2),
+                  sgstTotal: Number(invoice.sgst_total).toFixed(2),
+                  igstTotal: Number(invoice.igst_total).toFixed(2),
+                  roundOff: Number(invoice.round_off).toFixed(2),
+                  grandTotal: Number(invoice.grand_total).toFixed(2),
+                  upiUri: upiId
+                    ? buildUpiUri({
+                        upiId,
+                        shopName: sName,
+                        amount: invoice.grand_total,
+                        invoiceNo: invoice.invoice_no,
+                      })
+                    : null,
+                  showBrandFooter:
+                    shopSnap?.show_brand_footer ??
+                    shop?.show_brand_footer ??
+                    true,
+                });
+                await printEscPosOverBluetooth(bytes);
+                pushToast("success", "Sent to Bluetooth thermal printer.");
+              } catch (err) {
+                pushToast(
+                  "error",
+                  err instanceof Error ? err.message : "Bluetooth print failed"
+                );
+              }
+            }}
+          >
+            <Bluetooth className="h-4 w-4" />
+            Bluetooth Print
+          </Button>
           <Button
             type="button"
             variant="secondary"
@@ -134,7 +211,71 @@ function InvoiceDetailContent() {
             onClick={() => window.print()}
           >
             <Printer className="h-4 w-4" />
-            Print
+            Wi-Fi Thermal Print
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              void downloadGstInvoicePdf({
+                shopName: shopSnap?.name ?? shop?.name ?? "VyaparAI ERP",
+                shopGstin: shopSnap?.gstin ?? shop?.gstin,
+                shopStateCode:
+                  shopSnap?.state_code ?? shop?.state_code ?? "27",
+                shopAddress: shopSnap?.address ?? shop?.address,
+                shopPhone: shopSnap?.phone ?? shop?.phone,
+                shopUpiId: shopSnap?.upi_id ?? shop?.upi_id,
+                showBrandFooter:
+                  shopSnap?.show_brand_footer ??
+                  shop?.show_brand_footer ??
+                  true,
+                invoiceNo: invoice.invoice_no,
+                invoiceDate: invoice.invoice_date,
+                partyName: invoice.party_name_snapshot,
+                partyGstin: invoice.party_gstin_snapshot,
+                partyStateCode: invoice.party_state_code,
+                items: items.map((it) => ({
+                  name: it.product_name_snapshot,
+                  hsn: it.hsn_snapshot ?? "—",
+                  qtyLabel: `${it.qty_base}`,
+                  rate: Number(it.unit_rate_base).toFixed(2),
+                  taxableValue: Number(it.taxable_value).toFixed(2),
+                  gstAmount: (
+                    Number(it.cgst) +
+                    Number(it.sgst) +
+                    Number(it.igst)
+                  ).toFixed(2),
+                  lineTotal: Number(it.line_total).toFixed(2),
+                })),
+                subtotal: Number(invoice.subtotal).toFixed(2),
+                cgstTotal: Number(invoice.cgst_total).toFixed(2),
+                sgstTotal: Number(invoice.sgst_total).toFixed(2),
+                igstTotal: Number(invoice.igst_total).toFixed(2),
+                roundOff: Number(invoice.round_off).toFixed(2),
+                grandTotal: Number(invoice.grand_total).toFixed(2),
+              })
+            }
+          >
+            <FileDown className="h-4 w-4" />
+            A4 GST PDF
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              const url = buildWhatsAppReceiptUrl(
+                null,
+                shopSnap?.name ?? shop?.name ?? "VyaparAI ERP",
+                invoice.invoice_no,
+                invoice.grand_total
+              );
+              window.open(url, "_blank", "noopener,noreferrer");
+            }}
+          >
+            <MessageCircle className="h-4 w-4" />
+            WhatsApp Share
           </Button>
           {isOwnerOrAdmin && invoice.status === "posted" ? (
             <Button
@@ -298,6 +439,31 @@ function InvoiceDetailContent() {
           </div>
         </form>
       </Modal>
+
+      <ThermalReceipt
+        paperWidth={shop?.printer_paper_width ?? 80}
+        shopName={shopSnap?.name ?? shop?.name ?? "VyaparAI ERP"}
+        shopGstin={shopSnap?.gstin ?? shop?.gstin}
+        shopPhone={shopSnap?.phone ?? shop?.phone}
+        shopUpiId={shopSnap?.upi_id ?? shop?.upi_id}
+        showBrandFooter={
+          shopSnap?.show_brand_footer ?? shop?.show_brand_footer ?? true
+        }
+        invoiceNo={invoice.invoice_no}
+        invoiceDate={invoice.invoice_date}
+        partyName={invoice.party_name_snapshot}
+        items={items.map((it) => ({
+          name: it.product_name_snapshot,
+          qtyLabel: `${it.qty_base}`,
+          amount: Number(it.line_total).toFixed(2),
+        }))}
+        subtotal={Number(invoice.subtotal).toFixed(2)}
+        cgstTotal={Number(invoice.cgst_total).toFixed(2)}
+        sgstTotal={Number(invoice.sgst_total).toFixed(2)}
+        igstTotal={Number(invoice.igst_total).toFixed(2)}
+        roundOff={Number(invoice.round_off).toFixed(2)}
+        grandTotal={Number(invoice.grand_total).toFixed(2)}
+      />
 
       <ToastContainer
         toasts={toasts}

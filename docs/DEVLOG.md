@@ -42,3 +42,8 @@
 
 - **POS Billing (`/billing`)**: Wired `BarcodeScannerModal` + `useBarcodeScanner`, FEFO batch auto-selection, dual Packs+Loose `gstEngine` math, `QuickPartyModal`, credit limit badge, Split Payment validation, `vyapar_pending_order_draft` handoff, and Print/WhatsApp post-checkout modal.
 - **Invoice History & Detail (`/invoices`, `/invoice`)**: Added searchable/filterable history and Suspense-wrapped `/invoice?id=<uuid>` detail screen with frozen `shop_snapshot` and `void_invoice_and_credit_note` RPC.
+
+## 2026-12-04 — v0.6.5 Wireless Thermal Print, A4 GST PDF & UPI QR
+
+- **ESC/POS & Web Bluetooth**: Added `escpos.ts` (58mm/80mm + native QR), `bluetoothPrinter.ts` (20-byte chunked BLE GATT writes), and `web-bluetooth.d.ts`.
+- **PDF & Thermal Receipt**: Added `upiQr.ts`, `pdfGenerator.ts` (`Mani PP` metadata), and `ThermalReceipt.tsx`, wired into `/billing`, `/invoice`, and `/settings` (**Test Wireless Printer**).

@@ -5,6 +5,14 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.5] - 2026-12-04
+
+### Added
+- Added Web Bluetooth TypeScript declarations (`src/types/web-bluetooth.d.ts`), 58mm/80mm ESC/POS builder (`src/lib/printer/escpos.ts`), and chunked BLE printer driver (`src/lib/printer/bluetoothPrinter.ts`).
+- Added dynamic UPI QR generator (`src/lib/invoice/upiQr.ts`), A4 GST Tax Invoice PDF generator (`src/lib/invoice/pdfGenerator.ts` via `jspdf` + `jspdf-autotable`), and `@media print` `ThermalReceipt` component (`src/components/invoice/ThermalReceipt.tsx`).
+- Wired Bluetooth Print, Wi-Fi Thermal Print, A4 GST PDF, and WhatsApp Share into `/billing` and `/invoice`, and wired **Test Wireless Printer** into `/settings`.
+- Added unit tests in `tests/unit/escpos.test.ts`.
+
 ## [0.6.0] - 2026-12-04
 
 ### Added
