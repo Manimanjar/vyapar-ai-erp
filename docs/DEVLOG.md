@@ -37,3 +37,8 @@
 - **Barcode Infrastructure**: Added `BarcodeScannerModal` (`html5-qrcode` with torch/camera switch, beep, and stream teardown) and `useBarcodeScanner` keyboard-wedge hook.
 - **Party & Inventory Services**: Added Supabase + Dexie sync services for `parties`, `products`, and `batches` with FEFO sorting and expiry classification.
 - **Inventory UI & CSV**: Built `/inventory` (registered in `src/config/navigation.ts`) with Product/Batch modals, `QuickPartyModal`, `adjust_batch_stock` RPC integration, and Zod-validated CSV bulk import/export (`tests/unit/inventoryCsv.test.ts`).
+
+## 2026-12-04 — v0.6.0 Offline POS Billing, Split Pay & Credit Notes
+
+- **POS Billing (`/billing`)**: Wired `BarcodeScannerModal` + `useBarcodeScanner`, FEFO batch auto-selection, dual Packs+Loose `gstEngine` math, `QuickPartyModal`, credit limit badge, Split Payment validation, `vyapar_pending_order_draft` handoff, and Print/WhatsApp post-checkout modal.
+- **Invoice History & Detail (`/invoices`, `/invoice`)**: Added searchable/filterable history and Suspense-wrapped `/invoice?id=<uuid>` detail screen with frozen `shop_snapshot` and `void_invoice_and_credit_note` RPC.

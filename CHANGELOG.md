@@ -5,6 +5,14 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-04
+
+### Added
+- Built offline-first POS Billing (`/billing`, `src/app/billing/page.tsx`) with camera & USB/BT barcode gun support, FEFO batch selection, Packs + Loose dual inputs, Credit Limit warning, Split Payment validation, Order-to-Bill `sessionStorage` handoff, and post-checkout Print / WhatsApp Share / View Invoice / New Bill modal.
+- Built Billing & Invoice service (`src/lib/services/billingService.ts`) supporting online `create_sale_invoice` RPC and offline Dexie `syncQueue` fallback.
+- Built Invoice History (`/invoices`) and query-param Invoice Detail (`/invoice?id=<uuid>` wrapped in `<Suspense>`) with frozen `shop_snapshot` display and Owner/Admin **Void & Issue Credit Note** (`void_invoice_and_credit_note` RPC).
+- Registered `/billing/` and `/invoices/` in `src/config/navigation.ts`.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

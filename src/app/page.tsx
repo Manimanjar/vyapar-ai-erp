@@ -21,6 +21,10 @@ export default function RootRouterPage() {
       router.replace("/onboarding/");
       return;
     }
+    if (roleAssignment.role === "cashier") {
+      router.replace("/billing/");
+      return;
+    }
     if (
       roleAssignment.role === "owner" ||
       roleAssignment.role === "admin" ||
