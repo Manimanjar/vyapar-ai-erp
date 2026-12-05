@@ -5,6 +5,15 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.5] - 2026-12-05
+
+### Added
+- Built Field Sales & B2B Orders (`/field/orders`, eOrder) with offline/online order booking, GPS check-in, Owner/Admin inbox (Approve/Cancel/**Convert to POS Bill** via `vyapar_pending_order_draft`), and **Share B2B Catalog Link**.
+- Built Delivery Mode & Assignment (`/field/deliveries`, eDelivery) + **Assign Delivery** modal in `/invoices`, Cash/UPI collection logging, HTML Canvas `SignaturePad`, and compressed POD photo upload to `pod-photos` Supabase Storage.
+- Built Public B2B Smart Catalog (`/catalog?shop=<slug>` wrapped in `<Suspense>`, eRetail) calling `get_public_catalog` and `submit_b2b_order`.
+- Built GST Reports & Full Shop Backup (`/reports`, `src/lib/analytics/gstr1.ts`) with B2B/B2C/HSN GSTR-1 CSV/JSON export and timestamped shop JSON backup.
+- Updated `src/config/navigation.ts`, `src/app/page.tsx` (`salesman` & `delivery` routing), and added `tests/unit/gstr1.test.ts`.
+
 ## [0.8.0] - 2026-12-05
 
 ### Added

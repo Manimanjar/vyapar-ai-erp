@@ -36,6 +36,14 @@ export default function RootRouterPage() {
       router.replace("/inventory/");
       return;
     }
+    if (roleAssignment.role === "salesman") {
+      router.replace("/field/orders/");
+      return;
+    }
+    if (roleAssignment.role === "delivery") {
+      router.replace("/field/deliveries/");
+      return;
+    }
     router.replace("/settings/");
   }, [isConfigured, isLoading, user, roleAssignment, router]);
 

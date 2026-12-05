@@ -4,11 +4,14 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
+  ClipboardList,
+  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   Receipt,
   ScanLine,
   Settings,
+  Truck,
 } from "lucide-react";
 import type { UserRole } from "@/types/database";
 
@@ -57,9 +60,27 @@ export const NAV_ITEMS: NavItem[] = [
     roles: ["owner", "admin", "staff"],
   },
   {
+    href: "/field/orders/",
+    label: "eOrder (Field)",
+    icon: ClipboardList,
+    roles: ["owner", "admin", "salesman"],
+  },
+  {
+    href: "/field/deliveries/",
+    label: "eDelivery",
+    icon: Truck,
+    roles: ["owner", "admin", "delivery"],
+  },
+  {
     href: "/insights/",
     label: "Insights & AI",
     icon: BarChart3,
+    roles: ["owner", "admin"],
+  },
+  {
+    href: "/reports/",
+    label: "GST & Backup",
+    icon: FileSpreadsheet,
     roles: ["owner", "admin"],
   },
   {

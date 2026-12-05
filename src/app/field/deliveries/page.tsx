@@ -1,0 +1,404 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { Camera, CheckCircle2, Plus, Truck, XCircle } from "lucide-react";
+import { RoleGuard } from "@/components/auth/RoleGuard";
+import { SignaturePad } from "@/components/delivery/SignaturePad";
+import { AppShell } from "@/components/layout/AppShell";
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  Modal,
+  Select,
+  ToastContainer,
+  type ToastItem,
+  type ToastType,
+} from "@/components/ui";
+import { useAuth } from "@/context/AuthContext";
+import { compressImageFile } from "@/lib/media/compressImage";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import type {
+  Delivery,
+  DeliveryStatus,
+  Invoice,
+  PaymentMode,
+  UserRoleAssignment,
+} from "@/types/database";
+
+export default function DeliveriesPage() {
+  const { shop, roleAssignment } = useAuth();
+  const isOwnerOrAdmin =
+    roleAssignment?.role === "owner" || roleAssignment?.role === "admin";
+
+  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [deliveryUsers, setDeliveryUsers] = useState<UserRoleAssignment[]>([]);
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [assignInvoiceId, setAssignInvoiceId] = useState("");
+  const [assignUserId, setAssignUserId] = useState("");
+  const [assigning, setAssigning] = useState(false);
+
+  const [activeDelivery, setActiveDelivery] = useState<Delivery | null>(null);
+  const [collectedAmt, setCollectedAmt] = useState("0");
+  const [collectionMode, setCollectionMode] = useState<PaymentMode>("cash");
+  const [signatureData, setSignatureData] = useState<string | null>(null);
+  const [podPhotoUrl, setPodPhotoUrl] = useState<string | null>(null);
+  const [uploadingPod, setUploadingPod] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const pushToast = useCallback((type: ToastType, message: string) => {
+    const id = crypto.randomUUID();
+    setToasts((prev) => [...prev, { id, type, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
+
+  const loadData = useCallback(async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase || !shop) return;
+
+    const [{ data: delData }, { data: invData }, { data: staffData }] =
+      await Promise.all([
+        supabase
+          .from("deliveries")
+          .select("*")
+          .eq("shop_id", shop.id)
+          .order("updated_at", { ascending: false }),
+        supabase
+          .from("invoices")
+          .select("*")
+          .eq("shop_id", shop.id)
+          .eq("status", "posted")
+          .order("created_at", { ascending: false })
+          .limit(50),
+        supabase
+          .from("users_roles")
+          .select("*")
+          .eq("shop_id", shop.id)
+          .eq("role", "delivery")
+          .eq("is_active", true),
+      ]);
+
+    setDeliveries((delData as Delivery[] | null) ?? []);
+    setInvoices((invData as Invoice[] | null) ?? []);
+    setDeliveryUsers((staffData as UserRoleAssignment[] | null) ?? []);
+  }, [shop]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleAssignDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const supabase = getSupabaseClient();
+    if (!supabase || !shop || !assignInvoiceId || !assignUserId) return;
+
+    setAssigning(true);
+    try {
+      const { error } = await supabase.from("deliveries").insert({
+        shop_id: shop.id,
+        invoice_id: assignInvoiceId,
+        delivery_user_id: assignUserId,
+        status: "assigned",
+      });
+      if (error) {
+        pushToast("error", error.message);
+        return;
+      }
+      setAssignModalOpen(false);
+      await loadData();
+      pushToast("success", "Delivery assigned.");
+    } finally {
+      setAssigning(false);
+    }
+  };
+
+  const handlePodUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    delivery: Delivery
+  ) => {
+    const file = e.target.files?.[0];
+    const supabase = getSupabaseClient();
+    if (!file || !supabase || !shop) return;
+
+    setUploadingPod(true);
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 800,
+        quality: 0.6,
+        mimeType: "image/jpeg",
+      });
+      const res = await fetch(compressed.dataUrl);
+      const blob = await res.blob();
+      const path = `${shop.id}/${delivery.id}.jpg`;
+
+      const { error } = await supabase.storage
+        .from("pod-photos")
+        .upload(path, blob, { contentType: "image/jpeg", upsert: true });
+
+      if (error) {
+        pushToast("error", error.message);
+        return;
+      }
+      setPodPhotoUrl(path);
+      pushToast("success", "POD photo compressed & uploaded.");
+    } finally {
+      setUploadingPod(false);
+    }
+  };
+
+  const handleUpdateDelivery = async (
+    deliveryId: string,
+    status: DeliveryStatus
+  ) => {
+    const supabase = getSupabaseClient();
+    if (!supabase || !shop) return;
+
+    const { error } = await supabase
+      .from("deliveries")
+      .update({
+        status,
+        amount_collected: Number(collectedAmt) || 0,
+        collection_mode: collectionMode,
+        pod_photo_url: podPhotoUrl,
+        pod_signature_data: signatureData,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", deliveryId)
+      .eq("shop_id", shop.id);
+
+    if (error) {
+      pushToast("error", error.message);
+      return;
+    }
+
+    setActiveDelivery(null);
+    setSignatureData(null);
+    setPodPhotoUrl(null);
+    await loadData();
+    pushToast("success", `Delivery marked ${status}.`);
+  };
+
+  return (
+    <RoleGuard allowedRoles={["owner", "admin", "delivery"]}>
+      <AppShell>
+        <div className="mx-auto max-w-5xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+                Delivery Dispatch &amp; POD (eDelivery)
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Assign invoices to delivery staff, log Cash/UPI collections, and
+                capture POD.
+              </p>
+            </div>
+            {isOwnerOrAdmin ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setAssignModalOpen(true)}
+              >
+                <Plus className="h-4 w-4" />
+                Assign Delivery
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="space-y-3">
+            {deliveries.length === 0 ? (
+              <Card>
+                <p className="text-sm text-slate-400">
+                  No deliveries assigned yet.
+                </p>
+              </Card>
+            ) : (
+              deliveries.map((del) => (
+                <Card
+                  key={del.id}
+                  title={`Delivery #${del.id.slice(0, 8)}`}
+                  description={`Invoice: ${del.invoice_id.slice(0, 8)}… • Collected: ₹${Number(del.amount_collected).toFixed(2)}`}
+                  actions={
+                    <Badge
+                      tone={
+                        del.status === "delivered"
+                          ? "emerald"
+                          : del.status === "failed"
+                          ? "rose"
+                          : "amber"
+                      }
+                    >
+                      {del.status.toUpperCase()}
+                    </Badge>
+                  }
+                >
+                  <div className="flex flex-wrap justify-end gap-2">
+                    {del.status === "assigned" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          void handleUpdateDelivery(del.id, "out_for_delivery")
+                        }
+                      >
+                        <Truck className="h-3.5 w-3.5" />
+                        Out for Delivery
+                      </Button>
+                    ) : null}
+                    {del.status !== "delivered" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setActiveDelivery(del);
+                          setCollectedAmt(String(del.amount_collected));
+                        }}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Complete / POD
+                      </Button>
+                    ) : null}
+                  </div>
+                </Card>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Assign Delivery Modal */}
+        <Modal
+          open={assignModalOpen}
+          onClose={() => setAssignModalOpen(false)}
+          title="Assign Delivery"
+        >
+          <form onSubmit={handleAssignDelivery} className="space-y-4">
+            <Select
+              label="Select Posted Invoice"
+              value={assignInvoiceId}
+              onChange={(e) => setAssignInvoiceId(e.target.value)}
+              options={[
+                { value: "", label: "Choose invoice..." },
+                ...invoices.map((i) => ({
+                  value: i.id,
+                  label: `${i.invoice_no} — ${i.party_name_snapshot} (₹${Number(i.grand_total).toFixed(2)})`,
+                })),
+              ]}
+            />
+            <Select
+              label="Assign Delivery Staff"
+              value={assignUserId}
+              onChange={(e) => setAssignUserId(e.target.value)}
+              options={[
+                { value: "", label: "Choose delivery member..." },
+                ...deliveryUsers.map((u) => ({
+                  value: u.user_id,
+                  label: u.full_name,
+                })),
+              ]}
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setAssignModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" loading={assigning}>
+                Assign
+              </Button>
+            </div>
+          </form>
+        </Modal>
+
+        {/* Complete / POD Modal */}
+        <Modal
+          open={Boolean(activeDelivery)}
+          onClose={() => setActiveDelivery(null)}
+          title="Proof of Delivery (POD)"
+        >
+          {activeDelivery ? (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Input
+                  label="Amount Collected (₹)"
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={collectedAmt}
+                  onChange={(e) => setCollectedAmt(e.target.value)}
+                />
+                <Select
+                  label="Collection Mode"
+                  value={collectionMode}
+                  onChange={(e) =>
+                    setCollectionMode(e.target.value as PaymentMode)
+                  }
+                  options={[
+                    { value: "cash", label: "Cash" },
+                    { value: "upi", label: "UPI" },
+                  ]}
+                />
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800">
+                <Camera className="h-4 w-4" />
+                <span>
+                  {uploadingPod
+                    ? "Uploading..."
+                    : podPhotoUrl
+                    ? "POD Photo Uploaded"
+                    : "Capture / Upload POD Photo"}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={(e) => void handlePodUpload(e, activeDelivery)}
+                  className="hidden"
+                />
+              </label>
+
+              <SignaturePad onChange={setSignatureData} />
+
+              <div className="flex justify-between gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  onClick={() =>
+                    void handleUpdateDelivery(activeDelivery.id, "failed")
+                  }
+                >
+                  <XCircle className="h-4 w-4" />
+                  Mark Failed
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    void handleUpdateDelivery(activeDelivery.id, "delivered")
+                  }
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Mark Delivered
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </Modal>
+
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) =>
+            setToasts((prev) => prev.filter((t) => t.id !== id))
+          }
+        />
+      </AppShell>
+    </RoleGuard>
+  );
+}

@@ -2,22 +2,51 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { RefreshCw, Search } from "lucide-react";
+import { RefreshCw, Search, Truck } from "lucide-react";
 import { RoleGuard } from "@/components/auth/RoleGuard";
 import { AppShell } from "@/components/layout/AppShell";
-import { Badge, Button, Card, Input, Select, Table } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  Modal,
+  Select,
+  Table,
+  ToastContainer,
+  type ToastItem,
+  type ToastType,
+} from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { listInvoices } from "@/lib/services/billingService";
-import type { Invoice, InvoiceStatus } from "@/types/database";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import type { Invoice, InvoiceStatus, UserRoleAssignment } from "@/types/database";
 
 export default function InvoicesHistoryPage() {
-  const { shop } = useAuth();
+  const { shop, roleAssignment } = useAuth();
+  const isOwnerOrAdmin =
+    roleAssignment?.role === "owner" || roleAssignment?.role === "admin";
+
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [deliveryUsers, setDeliveryUsers] = useState<UserRoleAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | InvoiceStatus>("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+
+  const [assignTarget, setAssignTarget] = useState<Invoice | null>(null);
+  const [assignUserId, setAssignUserId] = useState("");
+  const [assigning, setAssigning] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const pushToast = useCallback((type: ToastType, message: string) => {
+    const id = crypto.randomUUID();
+    setToasts((prev) => [...prev, { id, type, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
 
   const load = useCallback(async () => {
     if (!shop) return;
@@ -25,14 +54,49 @@ export default function InvoicesHistoryPage() {
     try {
       const data = await listInvoices(shop.id);
       setInvoices(data);
+      const supabase = getSupabaseClient();
+      if (supabase && isOwnerOrAdmin) {
+        const { data: staff } = await supabase
+          .from("users_roles")
+          .select("*")
+          .eq("shop_id", shop.id)
+          .eq("role", "delivery")
+          .eq("is_active", true);
+        setDeliveryUsers((staff as UserRoleAssignment[] | null) ?? []);
+      }
     } finally {
       setLoading(false);
     }
-  }, [shop]);
+  }, [shop, isOwnerOrAdmin]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const handleAssignDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const supabase = getSupabaseClient();
+    if (!supabase || !shop || !assignTarget || !assignUserId) return;
+
+    setAssigning(true);
+    try {
+      const { error } = await supabase.from("deliveries").insert({
+        shop_id: shop.id,
+        invoice_id: assignTarget.id,
+        delivery_user_id: assignUserId,
+        status: "assigned",
+      });
+      if (error) {
+        pushToast("error", error.message);
+        return;
+      }
+      setAssignTarget(null);
+      setAssignUserId("");
+      pushToast("success", `Delivery assigned for ${assignTarget.invoice_no}.`);
+    } finally {
+      setAssigning(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -59,7 +123,7 @@ export default function InvoicesHistoryPage() {
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Search posted &amp; voided GST bills, inspect snapshots, or
-                issue credit notes.
+                assign deliveries.
               </p>
             </div>
             <Button
@@ -169,10 +233,71 @@ export default function InvoicesHistoryPage() {
                     </Badge>
                   ),
                 },
+                {
+                  key: "actions",
+                  header: "Delivery",
+                  align: "right",
+                  render: (inv) =>
+                    isOwnerOrAdmin && inv.status === "posted" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setAssignTarget(inv)}
+                      >
+                        <Truck className="h-3.5 w-3.5" />
+                        Assign
+                      </Button>
+                    ) : null,
+                },
               ]}
             />
           )}
         </div>
+
+        <Modal
+          open={Boolean(assignTarget)}
+          onClose={() => setAssignTarget(null)}
+          title={
+            assignTarget
+              ? `Assign Delivery — ${assignTarget.invoice_no}`
+              : "Assign Delivery"
+          }
+        >
+          <form onSubmit={handleAssignDelivery} className="space-y-4">
+            <Select
+              label="Delivery Staff"
+              value={assignUserId}
+              onChange={(e) => setAssignUserId(e.target.value)}
+              options={[
+                { value: "", label: "Choose delivery member..." },
+                ...deliveryUsers.map((u) => ({
+                  value: u.user_id,
+                  label: u.full_name,
+                })),
+              ]}
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setAssignTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" loading={assigning}>
+                Assign Delivery
+              </Button>
+            </div>
+          </form>
+        </Modal>
+
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) =>
+            setToasts((prev) => prev.filter((t) => t.id !== id))
+          }
+        />
       </AppShell>
     </RoleGuard>
   );

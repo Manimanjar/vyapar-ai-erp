@@ -58,3 +58,10 @@
 - **Smart Khata (`/khata`)**: Added receivables/payables tabs, `record_party_payment` RPC modal, `tel:` call links, and WhatsApp UPI payment reminders.
 - **eOwner Dashboard (`/dashboard`)**: Added live KPI cards, 7-day sales bar chart, and `audit_logs` feed; updated `/` root router.
 - **Insights & Reorder (`/insights`, `reorderEngine.ts`)**: Added expiry/low-stock alerts, 30-day velocity calculations, CSV export, and supplier-grouped WhatsApp POs (`tests/unit/reorderEngine.test.ts`).
+
+## 2026-12-05 — v0.8.5 eOrder, eDelivery, eRetail & GSTR-1 Reports
+
+- **eOrder (`/field/orders`)**: Added offline/online field order booking with GPS check-in, Owner/Admin inbox with 1-click POS handoff, and B2B catalog link sharing.
+- **eDelivery (`/field/deliveries` & `/invoices`)**: Added delivery assignment modals, `SignaturePad`, and 800px compressed POD photo upload to `pod-photos`.
+- **eRetail (`/catalog`)**: Added public query-param B2B storefront backed by `get_public_catalog` and `submit_b2b_order`.
+- **Reports (`/reports`, `gstr1.ts`)**: Added GSTR-1 CSV/JSON export (`tests/unit/gstr1.test.ts`) and full shop JSON backup.
