@@ -14,7 +14,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -32,71 +32,95 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build static export
+      - name: Build Next.js static export
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
           NEXT_PUBLIC_APP_URL: ${{ secrets.NEXT_PUBLIC_APP_URL }}
         run: npm run build
 
-      - name: Add and sync Capacitor Android
+      - name: Initialize & sync Capacitor Android
         run: |
-          if [ ! -d android ]; then
+          if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
 
       - name: Harden AndroidManifest.xml
         run: |
-          node -e '
-            const fs = require("fs");
-            const path = "android/app/src/main/AndroidManifest.xml";
-            let xml = fs.readFileSync(path, "utf8");
-            xml = xml.replace("<application", "<application android:allowBackup=\"false\" android:usesCleartextTraffic=\"false\"");
-            const perms = [
+          python3 - <<'EOF'
+          import xml.etree.ElementTree as ET
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+
+          app = root.find("application")
+          if app is not None:
+              app.set(f"{ns}allowBackup", "false")
+              app.set(f"{ns}usesCleartextTraffic", "false")
+
+          perms = [
               "android.permission.CAMERA",
               "android.permission.BLUETOOTH_CONNECT",
               "android.permission.BLUETOOTH_SCAN",
-              "android.permission.ACCESS_FINE_LOCATION"
-            ];
-            for (const p of perms) {
-              if (!xml.includes(p)) {
-                xml = xml.replace("<application", `<uses-permission android:name="${p}" />\n    <application`);
-              }
-            }
-            fs.writeFileSync(path, xml);
-          '
+              "android.permission.ACCESS_FINE_LOCATION",
+          ]
+          existing = {
+              el.get(f"{ns}name")
+              for el in root.findall("uses-permission")
+          }
+          for p in perms:
+              if p not in existing:
+                  el = ET.SubElement(root, "uses-permission")
+                  el.set(f"{ns}name", p)
 
-      - name: Build & Sign Release APK
+          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+          EOF
+
+      - name: Build release APK
         run: |
           cd android
+          chmod +x gradlew
           ./gradlew assembleRelease
-          APK_IN="app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
-            APK_IN="app/build/outputs/apk/release/app-release.apk"
+
+      - name: Sign release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          APK_IN="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$APK_IN" ]; then
+            APK_IN="android/app/build/outputs/apk/release/app-release.apk"
           fi
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.jks
-            KEYSTORE_PASS="${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
-            KEY_ALIAS="${{ secrets.ANDROID_KEY_ALIAS }}"
-            KEY_PASS="${{ secrets.ANDROID_KEY_PASSWORD }}"
+          APK_OUT="VyaparAI-ERP-v1.0.0-ManiPP.apk"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+            ALIAS="${KEY_ALIAS:-vyapar}"
+            PASS="${KEYSTORE_PASS:-vyapar123}"
+            KPASS="${KEY_PASS:-$PASS}"
           else
-            KEYSTORE_PASS="vyaparaierp2026"
-            KEY_ALIAS="vyaparai"
-            KEY_PASS="vyaparaierp2026"
-            keytool -genkeypair -v -keystore release.jks -alias "$KEY_ALIAS" \
+            keytool -genkey -v -keystore release.jks -alias vyapar \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KEYSTORE_PASS" -keypass "$KEY_PASS" \
+              -storepass vyapar123 -keypass vyapar123 \
               -dname "CN=Mani PP, O=Mani PP, C=IN"
+            ALIAS="vyapar"
+            PASS="vyapar123"
+            KPASS="vyapar123"
           fi
-          apksigner sign --ks release.jks --ks-pass "pass:$KEYSTORE_PASS" \
-            --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" \
-            --out "../VyaparAI-ERP-v1.0.0-ManiPP.apk" "$APK_IN"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" sign --ks release.jks --ks-key-alias "$ALIAS" \
+            --ks-pass "pass:$PASS" --key-pass "pass:$KPASS" \
+            --out "$APK_OUT" "$APK_IN"
+          rm -f release.jks
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VyaparAI-ERP-v1.0.0-ManiPP.apk
+          name: VyaparAI-ERP-v1.0.0-ManiPP
           path: VyaparAI-ERP-v1.0.0-ManiPP.apk
 
       - name: Attach APK to GitHub Release on Tag

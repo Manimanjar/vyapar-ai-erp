@@ -9,8 +9,8 @@ export function PwaRegister() {
       "serviceWorker" in navigator &&
       window.location.protocol === "https:"
     ) {
-      void navigator.serviceWorker.register("/sw.js").catch(() => {
-        // Ignore SW registration failures in unsupported contexts
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+        // Ignore service worker registration failures in unsupported environments
       });
     }
   }, []);

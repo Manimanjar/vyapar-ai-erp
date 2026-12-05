@@ -9,8 +9,7 @@ export default defineConfig({
   },
   webServer: {
     command: "npx serve out -l 4173",
-    url: "http://127.0.0.1:4173",
-    reuseExistingServer: true,
-    timeout: 60_000,
+    port: 4173,
+    reuseExistingServer: !process.env.CI,
   },
 });

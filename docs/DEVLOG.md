@@ -66,9 +66,9 @@
 - **eRetail (`/catalog`)**: Added public query-param B2B storefront backed by `get_public_catalog` and `submit_b2b_order`.
 - **Reports (`/reports`, `gstr1.ts`)**: Added GSTR-1 CSV/JSON export (`tests/unit/gstr1.test.ts`) and full shop JSON backup.
 
-## 2026-12-05 — v1.0.0 Production Release
+## 2026-12-05 — v1.0.0 Production Hardening, PWA & Cloud APK Release
 
-- **Full-Repo Audit**: Verified zero `TODO`/`FIXME`/`any`, zero empty handlers or `href="#"`, and `<Suspense>` around all `useSearchParams()`.
-- **PWA & Security**: Added `manifest.json`, `sw.js`, `PwaRegister`, Cloudflare `_headers`, `keep-alive.yml`, and `npm audit` in `ci.yml`.
-- **E2E & Cloud APK**: Added Playwright smoke suite (`tests/e2e/smoke.spec.ts`), `capacitor.config.ts`, and `.github/workflows/build-android.yml`.
-- **Docs**: Bumped `APP_VERSION` to `1.0.0` and rewrote `README.md`.
+- **Full-Repo Audit**: Verified zero empty `onClick` handlers, zero `alert()`, zero `href="#"`, zero `TODO`/`FIXME`/`any`, and `<Suspense>` wrapping on all `useSearchParams()` pages.
+- **PWA & Security**: Added `manifest.json`, `sw.js`, `PwaRegister.tsx`, Cloudflare `public/_headers`, `keep-alive.yml`, and `npm audit` in `ci.yml`.
+- **E2E & Cloud APK**: Added `playwright.config.ts`, `tests/e2e/smoke.spec.ts`, `capacitor.config.ts`, and `.github/workflows/build-android.yml`.
+- **Docs & Versioning**: Bumped `APP_VERSION` to `1.0.0` and updated `README.md`.

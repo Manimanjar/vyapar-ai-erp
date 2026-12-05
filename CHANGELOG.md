@@ -8,11 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.0.0] - 2026-12-05
 
 ### Added
-- Added PWA offline shell (`public/manifest.json`, `public/icons/*.svg`, `public/sw.js`, `src/components/PwaRegister.tsx`) bypassing Supabase Auth/REST/Edge/Storage.
-- Added Cloudflare Pages security headers (`public/_headers`), Supabase 5-day keep-alive workflow (`.github/workflows/keep-alive.yml`), and `npm audit` reporting in CI.
-- Added Playwright E2E smoke suite (`playwright.config.ts`, `tests/e2e/smoke.spec.ts`).
-- Added Capacitor Android config (`capacitor.config.ts`) and hardened cloud-only APK build workflow (`.github/workflows/build-android.yml`).
-- Bumped `APP_VERSION` to `1.0.0` and rewrote `README.md` with full deployment, BYOK AI, and APK instructions.
+- **PWA Offline Shell**: Added `public/manifest.json`, SVG app icons (`public/icons/`), versioned Service Worker (`public/sw.js` bypassing Supabase endpoints), and `src/components/PwaRegister.tsx`.
+- **Cloudflare Pages Security & Keep-Alive**: Added `public/_headers` (CSP, `X-Frame-Options: DENY`, `Permissions-Policy`), `.github/workflows/keep-alive.yml` (5-day Supabase ping), and `npm audit` reporting in `.github/workflows/ci.yml`.
+- **Playwright E2E Smoke Suite**: Added `playwright.config.ts` and `tests/e2e/smoke.spec.ts`.
+- **Cloud-Only Android APK Workflow**: Added `capacitor.config.ts` (`in.manipp.vyaparaierp`) and `.github/workflows/build-android.yml` with manifest hardening and APK signing.
+- **Release Polish**: Bumped `APP_VERSION` to `1.0.0` in `src/config/brand.ts` and rewrote `README.md`.
 
 ## [0.8.5] - 2026-12-05
 

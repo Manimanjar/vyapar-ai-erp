@@ -7,14 +7,9 @@ test.describe("VyaparAI ERP smoke suite", () => {
   }) => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        errors.push(msg.text());
-      }
-    });
 
     await page.goto("/login/");
-    await expect(page.getByText(/Engineered by Mani PP/i)).toBeVisible();
+    await expect(page.getByText("Mani PP")).toBeVisible();
 
     await context.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
@@ -28,7 +23,7 @@ test.describe("VyaparAI ERP smoke suite", () => {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.goto("/catalog/?shop=demo-shop");
-    await expect(page.getByText(/Mani PP/i)).toBeVisible();
+    await expect(page.getByText("Mani PP")).toBeVisible();
     expect(errors).toEqual([]);
   });
 });

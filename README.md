@@ -1,10 +1,10 @@
 # VyaparAI ERP
 
-![Engineered by Mani PP](https://img.shields.io/badge/Engineered%20by-Mani%20PP-4f46e5?style=for-the-badge)
-![Version](https://img.shields.io/badge/Version-1.0.0-10b981?style=for-the-badge)
-![License](https://img.shields.io/badge/License-MIT-slate?style=for-the-badge)
+[![Engineered by Mani PP](https://img.shields.io/badge/Engineered%20by-Mani%20PP-4f46e5?style=flat-square)](https://github.com/Manimanjar/vyapar-ai-erp)
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald?style=flat-square)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-1.0.0-slate?style=flat-square)](CHANGELOG.md)
 
-**Offline-First GST Billing, Inventory & Business OS** — built on Next.js 15 Static Export, Dexie IndexedDB, Supabase PostgreSQL (ACID RPCs + RLS), and Capacitor Android.
+**Offline-First GST Billing, Inventory & Business OS** — built on Next.js 15 static export, Dexie.js IndexedDB, `decimal.js`, Supabase PostgreSQL, and Capacitor Android.
 
 ---
 
@@ -12,66 +12,60 @@
 
 | Module | Route | Roles | Key Capabilities |
 | :--- | :--- | :--- | :--- |
-| **Core POS & Invoices** | `/billing`, `/invoices`, `/invoice` | `owner`, `admin`, `cashier` | Offline-first billing, FEFO batch auto-pick, Split Pay, Credit Notes |
-| **Smart FEFO Inventory** | `/inventory` | `owner`, `admin`, `staff` | Packs + Loose units, expired-batch lock, CSV bulk import/export |
-| **AI Purchase Scanner** | `/purchases/scan` | `owner`, `admin`, `staff` | Encrypted BYOK Vision OCR, low-confidence grid, ₹0 Manual Entry |
-| **eOwner & Insights** | `/dashboard`, `/insights`, `/khata`, `/reports` | `owner`, `admin` | Live KPIs, 7-day chart, WhatsApp UPI Khata, Reorder POs, GSTR-1 |
-| **eOrder (Field Sales)** | `/field/orders` | `owner`, `admin`, `salesman` | Offline field booking, GPS check-in, 1-click Convert to POS Bill |
-| **eDelivery & eRetail** | `/field/deliveries`, `/catalog` | `delivery` / Public | Route POD (photo + signature), public B2B catalog storefront |
+| **Core POS & GST** | `/billing`, `/invoices`, `/invoice` | `owner`, `admin`, `cashier` | Offline-first billing, FEFO batching, Packs+Loose, Split Pay, Credit Notes |
+| **AI Bill Scanner** | `/purchases/scan` | `owner`, `admin`, `staff` | Encrypted BYOK Vision OCR, low-confidence grid, ₹0 Manual Entry |
+| **eOwner** | `/dashboard`, `/insights`, `/reports`, `/khata` | `owner`, `admin` | Live KPIs, 7-day chart, 30/60/90d expiry & AI reorder POs, GSTR-1 CSV/JSON, Smart Khata |
+| **eOrder** | `/field/orders` | `owner`, `admin`, `salesman` | Offline field booking, GPS check-in, 1-click **Convert to POS Bill** |
+| **eDelivery** | `/field/deliveries` | `owner`, `admin`, `delivery` | Invoice assignment, Cash/UPI collection, Canvas signature, 800px POD photo upload |
+| **eRetail** | `/catalog?shop=<slug>` | Public (No login) | Rate-limited B2B storefront (`get_public_catalog` & `submit_b2b_order`) |
 
 ---
 
-## Barcode & Wireless Thermal Printing
+## Barcode & Wireless Printer Guide
 
-- **Camera Scanner**: `html5-qrcode` supports EAN-13, EAN-8, UPC-A/E, Code-128, Code-39, and QR codes with torch & camera switching.
-- **USB / Bluetooth Counter Gun**: Global keyboard-wedge listener (`useBarcodeScanner`) automatically adds scanned items to the POS cart.
-- **58mm / 80mm ESC/POS Printing**: Web Bluetooth (`printEscPosOverBluetooth`) with native UPI QR codes, Wi-Fi/System `@media print` (`ThermalReceipt`), and A4 GST Tax Invoice PDFs (`jspdf`).
-
----
-
-## Security Overview
-
-- **Zero-Trust RLS & Immutability**: PostgreSQL triggers block tampering on `invoices`, `invoice_items`, `credit_notes`, `ledger_entries`, and `audit_logs`, and prevent non-owner role escalation on `users_roles`.
-- **Frozen Invoice Snapshots**: Every posted invoice freezes `shop_snapshot` at billing time.
-- **Encrypted BYOK AI Vault**: Custom AI keys are encrypted via `AES-GCM` (`APP_ENCRYPTION_KEY`) in `manage-ai-config` with strict HTTPS + private-IP SSRF blocking.
-- **Device Privacy**: Optional 4-digit salted SHA-256 PIN lock + full IndexedDB/Storage wipe on logout.
+- **Camera Barcode**: Built on `html5-qrcode` (EAN-13, EAN-8, UPC-A/E, Code-128, Code-39, QR) with torch & camera switch.
+- **USB / Bluetooth Counter Gun**: Global keyboard-wedge listener (`useBarcodeScanner.ts`) works automatically on `/inventory` and `/billing`.
+- **Wireless Thermal Printing**:
+  - **Bluetooth ESC/POS** (`58mm` / `80mm`) via Web Bluetooth GATT + native UPI QR printing.
+  - **Wi-Fi / System Thermal Print** (`@media print` fallback) + **A4 GST Tax Invoice PDF** (`jspdf` + `jspdf-autotable`).
+  - Test your printer anytime from **Settings → Shop & Printer → Test Wireless Printer**.
 
 ---
 
-## BYOK AI Key Setup (₹0 Free Tier)
+## Security & Privacy Architecture
 
-1. Obtain a free API key from **Google AI Studio (Gemini)** or **OpenRouter** (free models).
-2. Open **Settings → AI Config** inside VyaparAI ERP, choose your preset, paste the key, and save.
-3. No key? Use **Manual Purchase Entry (₹0)** or **CSV Bulk Import** completely free and offline.
+- **ACID PostgreSQL & Immutability**: `0003_security_and_settings.sql` freezes `shop_snapshot` on every posted invoice and blocks `UPDATE`/`DELETE` on `ledger_entries`, `audit_logs`, `credit_notes`, and `invoice_items`.
+- **Anti-Privilege Escalation**: Only an active `owner` can assign or modify `owner`/`admin` roles.
+- **BYOK AI Vault**: Custom API keys are `AES-GCM` encrypted in `shop_ai_settings` (service-role only) with strict `https://` SSRF validation.
+- **Device Privacy**: Optional 4-digit salted SHA-256 PIN Lock with idle auto-lock, plus full `Dexie.delete()` + `localStorage` wipe on logout.
 
 ---
 
-## Deployment Guide
+## Zero-Cost Deployment Guide
 
 ### 1. Supabase Setup
-Run the 4 SQL migrations in order in the Supabase SQL Editor:
-1. `supabase/migrations/0001_core_schema.sql`
-2. `supabase/migrations/0002_rls_and_rpcs.sql`
-3. `supabase/migrations/0003_security_and_settings.sql`
-4. `supabase/migrations/0004_team_storage_and_stock_rpc.sql`
+1. Create a free Supabase project and run migrations `0001` through `0004` in order from `supabase/migrations/`:
+   - `0001_core_schema.sql`
+   - `0002_rls_and_rpcs.sql`
+   - `0003_security_and_settings.sql`
+   - `0004_team_storage_and_stock_rpc.sql`
+2. Deploy Edge Functions (`manage-ai-config`, `scan-bill`) and set Edge Secret:
+   - `APP_ENCRYPTION_KEY`: strong random 32+ char secret for AES-GCM BYOK encryption.
+   - Optional fallback secrets: `DEFAULT_AI_VISION_API_KEY`, `DEFAULT_AI_VISION_BASE_URL`, `DEFAULT_AI_VISION_MODEL`.
 
-Deploy Edge Functions & set `APP_ENCRYPTION_KEY`:
-```bash
-supabase secrets set APP_ENCRYPTION_KEY="your-strong-random-32-char-secret"
-supabase functions deploy manage-ai-config
-supabase functions deploy scan-bill
-```
+### 2. BYOK AI Key Setup (₹0 Free Tier)
+- In **Settings → AI Config**, choose **Google AI Studio / Gemini Free** (`gemini-2.5-flash`) or **OpenRouter Free**, paste your free API key, and click **Save AI Configuration**.
 
-### 2. Cloudflare Pages (Static Export)
-- **Build command**: `npm run build`
-- **Output directory**: `out`
-- **Environment variables**: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_APP_URL`
-- Security headers in `public/_headers` are applied automatically.
+### 3. Cloudflare Pages (₹0 Static Hosting)
+- Connect `Manimanjar/vyapar-ai-erp` to Cloudflare Pages:
+  - **Build command**: `npm run build`
+  - **Output directory**: `out`
+  - **Environment variables**: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_APP_URL`.
+- `public/_headers` automatically applies strict CSP, `X-Frame-Options: DENY`, and `Permissions-Policy`.
 
-### 3. Cloud Android APK Download
-- Trigger `.github/workflows/build-android.yml` via **Actions → Build Android APK → Run workflow** (or push a `v*` tag).
-- Download `VyaparAI-ERP-v1.0.0-ManiPP.apk` from the workflow artifacts or GitHub Releases.
+### 4. Android APK (Cloud-Only Build)
+- Trigger **Actions → Build Android APK** (`workflow_dispatch`) or push a `v*` tag (e.g., `v1.0.0`) to download `VyaparAI-ERP-v1.0.0-ManiPP.apk` from GitHub Releases / Workflow Artifacts.
 
 ---
 
-**VyaparAI ERP v1.0.0** • Developed & Engineered by **Mani PP** • MIT License
+Developed & Engineered by **Mani PP** • Package ID: `in.manipp.vyaparaierp` • MIT License
