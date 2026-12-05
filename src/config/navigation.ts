@@ -1,8 +1,11 @@
 import type React from "react";
 import {
   AlertTriangle,
+  BarChart3,
+  BookOpen,
   Boxes,
   FileText,
+  LayoutDashboard,
   Receipt,
   ScanLine,
   Settings,
@@ -18,6 +21,12 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   {
+    href: "/dashboard/",
+    label: "Dashboard",
+    icon: LayoutDashboard,
+    roles: ["owner", "admin"],
+  },
+  {
     href: "/billing/",
     label: "POS Billing",
     icon: Receipt,
@@ -30,6 +39,12 @@ export const NAV_ITEMS: NavItem[] = [
     roles: ["owner", "admin", "cashier"],
   },
   {
+    href: "/khata/",
+    label: "Smart Khata",
+    icon: BookOpen,
+    roles: ["owner", "admin", "cashier", "salesman"],
+  },
+  {
     href: "/inventory/",
     label: "Inventory",
     icon: Boxes,
@@ -40,6 +55,12 @@ export const NAV_ITEMS: NavItem[] = [
     label: "Purchase Scan",
     icon: ScanLine,
     roles: ["owner", "admin", "staff"],
+  },
+  {
+    href: "/insights/",
+    label: "Insights & AI",
+    icon: BarChart3,
+    roles: ["owner", "admin"],
   },
   {
     href: "/sync-conflicts/",

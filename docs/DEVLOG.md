@@ -52,3 +52,9 @@
 
 - **Edge Function (`supabase/functions/scan-bill/index.ts`)**: Added JWT + role check, 5MB limit, daily `ai_scan_logs` quota enforcement, AES-GCM BYOK decryption + SSRF validation, and structured JSON extraction.
 - **Purchase UI (`/purchases/scan`)**: Added client-side image compression (`compressImage.ts`), AI Scan + Manual Entry tabs, supplier resolution, low-confidence amber highlighting, and atomic `commit_purchase_bill` submission.
+
+## 2026-12-05 — v0.8.0 Smart Khata, eOwner Dashboard & AI Reorder Engine
+
+- **Smart Khata (`/khata`)**: Added receivables/payables tabs, `record_party_payment` RPC modal, `tel:` call links, and WhatsApp UPI payment reminders.
+- **eOwner Dashboard (`/dashboard`)**: Added live KPI cards, 7-day sales bar chart, and `audit_logs` feed; updated `/` root router.
+- **Insights & Reorder (`/insights`, `reorderEngine.ts`)**: Added expiry/low-stock alerts, 30-day velocity calculations, CSV export, and supplier-grouped WhatsApp POs (`tests/unit/reorderEngine.test.ts`).

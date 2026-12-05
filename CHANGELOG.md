@@ -5,6 +5,14 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-05
+
+### Added
+- Built Smart Khata (`/khata`, `src/app/khata/page.tsx`) with Customer Receivables & Supplier Payables tabs, `QuickPartyModal`, `record_party_payment` RPC ledger timeline, 1-tap `tel:` dial, and WhatsApp UPI payment reminders.
+- Built Owner Command Center (`/dashboard`, `src/app/dashboard/page.tsx`) with live Today's Sales, Est. Gross Profit, Stock Valuation, Pending Field/B2B Orders & Deliveries cards, 7-day sales bar chart, and recent `audit_logs` feed. Updated root `/` router for `owner`/`admin`.
+- Built Alerts & AI Reorder Engine (`/insights`, `src/app/insights/page.tsx` + `src/lib/analytics/reorderEngine.ts`) with 30/60/90d expiry, expired, low-stock, and supplier-grouped WhatsApp/CSV Purchase Order drafts.
+- Registered `/dashboard/`, `/khata/`, and `/insights/` in `src/config/navigation.ts` and added `tests/unit/reorderEngine.test.ts`.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added
