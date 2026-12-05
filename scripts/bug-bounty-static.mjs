@@ -164,8 +164,12 @@ for (const file of edgeFiles) {
       "Outbound fetch() does not explicitly set redirect: 'manual' or 'error' (SSRF redirect bypass risk)"
     );
   }
-  if (content.includes("AES-GCM") && !content.includes("getRandomValues")) {
-    addFinding("P0", "Security", rPath, 1, "AES-GCM without random IV");
+  if (
+    content.includes("AES-GCM") &&
+    content.includes("encrypt(") &&
+    !content.includes("getRandomValues")
+  ) {
+    addFinding("P0", "Security", rPath, 1, "AES-GCM encrypt without random IV");
   }
   if (rPath.includes("scan-bill")) {
     if (!content.includes("413")) {

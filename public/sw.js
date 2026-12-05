@@ -1,5 +1,24 @@
-const CACHE_NAME = "vyapar-ai-erp-v1.0.0";
-const PRECACHE_URLS = ["/", "/login/", "/billing/", "/inventory/", "/manifest.json"];
+const CACHE_NAME = "vyapar-ai-erp-v1.0.1";
+const PRECACHE_URLS = [
+  "/",
+  "/login/",
+  "/onboarding/",
+  "/dashboard/",
+  "/billing/",
+  "/invoices/",
+  "/invoice/",
+  "/inventory/",
+  "/purchases/scan/",
+  "/khata/",
+  "/insights/",
+  "/field/orders/",
+  "/field/deliveries/",
+  "/catalog/",
+  "/reports/",
+  "/sync-conflicts/",
+  "/settings/",
+  "/manifest.json",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -10,15 +29,17 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME)
+            .map((key) => caches.delete(key))
+        )
       )
-    )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
@@ -40,16 +61,22 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    caches.match(request).then(
-      (cached) =>
-        cached ||
-        fetch(request).then((response) => {
+    caches.match(request, { ignoreSearch: true }).then((cached) => {
+      if (cached) return cached;
+      return fetch(request)
+        .then((response) => {
           if (response.ok) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
           return response;
         })
-    )
+        .catch(() => {
+          if (request.mode === "navigate") {
+            return caches.match("/");
+          }
+          return new Response("Offline", { status: 503 });
+        });
+    })
   );
 });

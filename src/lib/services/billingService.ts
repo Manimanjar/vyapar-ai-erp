@@ -94,6 +94,44 @@ export async function submitSaleInvoice(
 }
 
 export async function listInvoices(shopId: string): Promise<Invoice[]> {
+  const queued = await offlineDb.syncQueue
+    .where("operationType")
+    .equals("create_sale_invoice")
+    .toArray();
+
+  const offlineDrafts: Invoice[] = queued
+    .filter((q) => {
+      const p = q.payload as CreateSaleInvoiceParams;
+      return p.p_shop_id === shopId;
+    })
+    .map((q) => {
+      const p = q.payload as CreateSaleInvoiceParams;
+      return {
+        id: `draft-${q.idempotencyKey}`,
+        shop_id: shopId,
+        invoice_no: `${q.draftInvoiceNo} (${q.status.toUpperCase()})`,
+        draft_client_id: q.draftInvoiceNo,
+        idempotency_key: q.idempotencyKey,
+        party_id: p.p_party_id,
+        party_name_snapshot: p.p_party_name,
+        party_gstin_snapshot: p.p_party_gstin,
+        party_state_code: p.p_party_state_code,
+        invoice_date: p.p_invoice_date,
+        subtotal: 0,
+        discount_total: 0,
+        cgst_total: 0,
+        sgst_total: 0,
+        igst_total: 0,
+        round_off: p.p_round_off,
+        grand_total: p.p_amount_paid,
+        payment_mode: p.p_payment_mode,
+        amount_paid: p.p_amount_paid,
+        status: "posted",
+        created_by: "offline",
+        created_at: new Date(q.createdAt).toISOString(),
+      };
+    });
+
   const supabase = getSupabaseClient();
   if (supabase) {
     const { data, error } = await supabase
@@ -109,7 +147,7 @@ export async function listInvoices(shopId: string): Promise<Invoice[]> {
       if (typed.length > 0) {
         await offlineDb.recentInvoices.bulkPut(typed);
       }
-      return typed;
+      return [...offlineDrafts, ...typed];
     }
   }
 
@@ -117,7 +155,10 @@ export async function listInvoices(shopId: string): Promise<Invoice[]> {
     .where("shop_id")
     .equals(shopId)
     .toArray();
-  return cached.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const sortedCached = cached.sort((a, b) =>
+    b.created_at.localeCompare(a.created_at)
+  );
+  return [...offlineDrafts, ...sortedCached];
 }
 
 export async function getInvoiceDetail(

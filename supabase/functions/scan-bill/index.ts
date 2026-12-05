@@ -321,6 +321,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const visionRes = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,

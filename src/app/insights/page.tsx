@@ -10,6 +10,7 @@ import {
   computeReorderSuggestions,
   exportReorderToCsv,
   groupReorderBySupplier,
+  type SaleVelocityInput,
 } from "@/lib/analytics/reorderEngine";
 import {
   listInventoryWithBatches,
@@ -20,14 +21,19 @@ import {
   listParties,
   syncPartiesFromSupabase,
 } from "@/lib/services/partyService";
+import { getSupabaseClient } from "@/lib/supabase/client";
 import type { Party } from "@/types/database";
 
 export default function InsightsPage() {
   const { shop } = useAuth();
   const [inventory, setInventory] = useState<InventoryProductSummary[]>([]);
   const [suppliers, setSuppliers] = useState<Party[]>([]);
+  const [sales30d, setSales30d] = useState<SaleVelocityInput[]>([]);
+  const [soldProductIds60d, setSoldProductIds60d] = useState<Set<string>>(
+    () => new Set()
+  );
   const [tab, setTab] = useState<
-    "expiring" | "expired" | "low_stock" | "reorder"
+    "expiring" | "expired" | "dead_stock" | "low_stock" | "reorder"
   >("expiring");
 
   const load = useCallback(async () => {
@@ -42,6 +48,67 @@ export default function InsightsPage() {
     ]);
     setInventory(inv);
     setSuppliers(sups);
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const cutoff60 = new Date(Date.now() - 60 * 86400_000)
+      .toISOString()
+      .slice(0, 10);
+    const cutoff30 = new Date(Date.now() - 30 * 86400_000)
+      .toISOString()
+      .slice(0, 10);
+
+    const { data: recentInvoices } = await supabase
+      .from("invoices")
+      .select("id, invoice_date")
+      .eq("shop_id", shop.id)
+      .eq("status", "posted")
+      .gte("invoice_date", cutoff60);
+
+    const invRows =
+      (recentInvoices as Array<{ id: string; invoice_date: string }> | null) ??
+      [];
+    if (invRows.length === 0) {
+      setSales30d([]);
+      setSoldProductIds60d(new Set());
+      return;
+    }
+
+    const invDateMap = new Map(invRows.map((r) => [r.id, r.invoice_date]));
+    const { data: lineRows } = await supabase
+      .from("invoice_items")
+      .select("invoice_id, product_id, qty_base")
+      .in(
+        "invoice_id",
+        invRows.map((r) => r.id)
+      );
+
+    const velocityMap = new Map<string, number>();
+    const sold60 = new Set<string>();
+
+    for (const line of (lineRows as Array<{
+      invoice_id: string;
+      product_id: string;
+      qty_base: number;
+    }> | null) ?? []) {
+      sold60.add(line.product_id);
+      const invDate = invDateMap.get(line.invoice_id) ?? "";
+      if (invDate >= cutoff30) {
+        velocityMap.set(
+          line.product_id,
+          (velocityMap.get(line.product_id) ?? 0) + line.qty_base
+        );
+      }
+    }
+
+    setSoldProductIds60d(sold60);
+    setSales30d(
+      Array.from(velocityMap.entries()).map(([productId, qtyBaseSold30d]) => ({
+        productId,
+        qtyBaseSold30d,
+      }))
+    );
   }, [shop]);
 
   useEffect(() => {
@@ -64,14 +131,22 @@ export default function InsightsPage() {
     [inventory]
   );
 
+  const deadStockItems = useMemo(
+    () =>
+      inventory.filter(
+        (i) => i.totalValidQtyBase > 0 && !soldProductIds60d.has(i.product.id)
+      ),
+    [inventory, soldProductIds60d]
+  );
+
   const lowStockItems = useMemo(
     () => inventory.filter((i) => i.isLowStock),
     [inventory]
   );
 
   const reorderSuggestions = useMemo(
-    () => computeReorderSuggestions(inventory, [], suppliers, 15),
-    [inventory, suppliers]
+    () => computeReorderSuggestions(inventory, sales30d, suppliers, 15),
+    [inventory, sales30d, suppliers]
   );
 
   const supplierGroups = useMemo(
@@ -104,8 +179,8 @@ export default function InsightsPage() {
                 Alerts &amp; AI Reorder Engine
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Monitor 30/60/90-day expiries, expired stock, low stock, and
-                supplier Purchase Orders.
+                Monitor 30/60/90-day expiries, expired stock, dead stock, low
+                stock, and 30-day velocity Purchase Orders.
               </p>
             </div>
             <Button
@@ -122,8 +197,15 @@ export default function InsightsPage() {
 
           <Tabs
             tabs={[
-              { id: "expiring", label: `Expiring ≤90d (${expiringItems.length})` },
+              {
+                id: "expiring",
+                label: `Expiring ≤90d (${expiringItems.length})`,
+              },
               { id: "expired", label: `Expired (${expiredItems.length})` },
+              {
+                id: "dead_stock",
+                label: `Dead Stock 60d (${deadStockItems.length})`,
+              },
               { id: "low_stock", label: `Low Stock (${lowStockItems.length})` },
               {
                 id: "reorder",
@@ -132,7 +214,14 @@ export default function InsightsPage() {
             ]}
             activeTab={tab}
             onChange={(id) =>
-              setTab(id as "expiring" | "expired" | "low_stock" | "reorder")
+              setTab(
+                id as
+                  | "expiring"
+                  | "expired"
+                  | "dead_stock"
+                  | "low_stock"
+                  | "reorder"
+              )
             }
           />
 
@@ -172,6 +261,12 @@ export default function InsightsPage() {
                           render: (r) => r.productName,
                         },
                         {
+                          key: "velocity",
+                          header: "Daily Velocity",
+                          align: "right",
+                          render: (r) => r.dailyVelocityBase,
+                        },
+                        {
                           key: "current",
                           header: "Valid Base",
                           align: "right",
@@ -200,6 +295,8 @@ export default function InsightsPage() {
                   ? expiringItems
                   : tab === "expired"
                   ? expiredItems
+                  : tab === "dead_stock"
+                  ? deadStockItems
                   : lowStockItems
               }
               rowKey={(r) => r.product.id}
@@ -233,6 +330,8 @@ export default function InsightsPage() {
                         ? `${r.totalExpiredQtyBase} Expired`
                         : tab === "expiring"
                         ? r.expiryStatus
+                        : tab === "dead_stock"
+                        ? "ZERO_SALES_60D"
                         : "LOW_STOCK"}
                     </Badge>
                   ),

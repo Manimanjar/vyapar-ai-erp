@@ -8,7 +8,7 @@ export default defineConfig({
     headless: true,
   },
   webServer: {
-    command: "npx serve out -l 4173",
+    command: "npx --no-install serve out -l 4173",
     port: 4173,
     reuseExistingServer: !process.env.CI,
   },

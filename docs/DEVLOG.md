@@ -72,3 +72,7 @@
 - **PWA & Security**: Added `manifest.json`, `sw.js`, `PwaRegister.tsx`, Cloudflare `public/_headers`, `keep-alive.yml`, and `npm audit` in `ci.yml`.
 - **E2E & Cloud APK**: Added `playwright.config.ts`, `tests/e2e/smoke.spec.ts`, `capacitor.config.ts`, and `.github/workflows/build-android.yml`.
 - **Docs & Versioning**: Bumped `APP_VERSION` to `1.0.0` and updated `README.md`.
+
+## 2026-12-05 — v1.0.1 Bug Bounty Fixes & Offline PWA Hardening
+
+- **BUG-001 to BUG-007**: Resolved SSRF redirect guard in `scan-bill`, real 30d/60d velocity & dead stock in `/insights`, offline `DRAFT-*` listing in `/invoices`, local `serve` devDependency, Node 24 CI opt-in, and full 17-route offline PWA precaching in `public/sw.js` + `PwaRegister.tsx`.

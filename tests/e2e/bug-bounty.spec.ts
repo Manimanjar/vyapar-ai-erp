@@ -138,7 +138,7 @@ for (const vp of VIEWPORTS) {
       expect(pageErrors).toEqual([]);
     });
 
-    test("tests XSS payload input and offline mode on /login and /sync-conflicts", async ({
+    test("tests XSS payload input and offline PWA navigation to /sync-conflicts", async ({
       page,
       context,
     }) => {
@@ -149,17 +149,39 @@ for (const vp of VIEWPORTS) {
         await dialog.dismiss();
       });
 
-      await page.goto("/login/");
+      await page.goto("/login/", { waitUntil: "networkidle" });
+      await expect(page.getByText("Mani PP")).toBeVisible();
+
       const emailInput = page.locator('input[type="email"]');
       if (await emailInput.isVisible()) {
         await emailInput.fill('<img src=x onerror=alert(1)>');
       }
 
+      // Wait for Service Worker registration & active controller before going offline
+      await page.evaluate(async () => {
+        if ("serviceWorker" in navigator) {
+          await navigator.serviceWorker.ready;
+          if (!navigator.serviceWorker.controller) {
+            await new Promise<void>((resolve) => {
+              navigator.serviceWorker.addEventListener(
+                "controllerchange",
+                () => resolve(),
+                { once: true }
+              );
+            });
+          }
+        }
+      });
+
       await context.setOffline(true);
       await page.evaluate(() => window.dispatchEvent(new Event("offline")));
-      await page.goto("/sync-conflicts/");
-      await context.setOffline(false);
 
+      const offlineRes = await page.goto("/sync-conflicts/", {
+        waitUntil: "domcontentloaded",
+      });
+      expect(offlineRes?.status()).toBeLessThan(400);
+
+      await context.setOffline(false);
       expect(alerts).toEqual([]);
     });
   });

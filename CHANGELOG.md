@@ -5,6 +5,15 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-05
+
+### Fixed
+- **BUG-007 (Offline PWA Navigation)**: Updated `public/sw.js` to precache all 17 exported routes and handle offline navigations, updated `src/components/PwaRegister.tsx` to allow `localhost`/`127.0.0.1`, and updated `tests/e2e/bug-bounty.spec.ts` to await active Service Worker control before testing offline navigation.
+- **BUG-001 (SSRF Redirect Guard)**: Added `redirect: "error"` to outbound AI fetch in `supabase/functions/scan-bill/index.ts`.
+- **BUG-003 (30-Day Sales Velocity & Dead Stock)**: Wired real 30-day & 60-day `invoice_items` aggregation into `/insights` (`src/app/insights/page.tsx`).
+- **BUG-004 (Offline Draft Visibility)**: Included pending/conflicted `syncQueue` drafts in `listInvoices` (`src/lib/services/billingService.ts`).
+- **BUG-006 & CI Warnings**: Added `serve` to `devDependencies`, updated `playwright.config.ts` (`npx --no-install serve`), and enabled `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true` across all GitHub Actions workflows.
+
 ## [1.0.0] - 2026-12-05
 
 ### Added
