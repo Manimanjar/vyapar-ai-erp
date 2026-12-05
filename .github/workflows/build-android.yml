@@ -1,0 +1,106 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build static export
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_APP_URL: ${{ secrets.NEXT_PUBLIC_APP_URL }}
+        run: npm run build
+
+      - name: Add and sync Capacitor Android
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Harden AndroidManifest.xml
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(path, "utf8");
+            xml = xml.replace("<application", "<application android:allowBackup=\"false\" android:usesCleartextTraffic=\"false\"");
+            const perms = [
+              "android.permission.CAMERA",
+              "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.BLUETOOTH_SCAN",
+              "android.permission.ACCESS_FINE_LOCATION"
+            ];
+            for (const p of perms) {
+              if (!xml.includes(p)) {
+                xml = xml.replace("<application", `<uses-permission android:name="${p}" />\n    <application`);
+              }
+            }
+            fs.writeFileSync(path, xml);
+          '
+
+      - name: Build & Sign Release APK
+        run: |
+          cd android
+          ./gradlew assembleRelease
+          APK_IN="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            APK_IN="app/build/outputs/apk/release/app-release.apk"
+          fi
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.jks
+            KEYSTORE_PASS="${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
+            KEY_ALIAS="${{ secrets.ANDROID_KEY_ALIAS }}"
+            KEY_PASS="${{ secrets.ANDROID_KEY_PASSWORD }}"
+          else
+            KEYSTORE_PASS="vyaparaierp2026"
+            KEY_ALIAS="vyaparai"
+            KEY_PASS="vyaparaierp2026"
+            keytool -genkeypair -v -keystore release.jks -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=Mani PP, O=Mani PP, C=IN"
+          fi
+          apksigner sign --ks release.jks --ks-pass "pass:$KEYSTORE_PASS" \
+            --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" \
+            --out "../VyaparAI-ERP-v1.0.0-ManiPP.apk" "$APK_IN"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VyaparAI-ERP-v1.0.0-ManiPP.apk
+          path: VyaparAI-ERP-v1.0.0-ManiPP.apk
+
+      - name: Attach APK to GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: VyaparAI-ERP-v1.0.0-ManiPP.apk

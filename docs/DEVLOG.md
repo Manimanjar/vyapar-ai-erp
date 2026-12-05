@@ -65,3 +65,10 @@
 - **eDelivery (`/field/deliveries` & `/invoices`)**: Added delivery assignment modals, `SignaturePad`, and 800px compressed POD photo upload to `pod-photos`.
 - **eRetail (`/catalog`)**: Added public query-param B2B storefront backed by `get_public_catalog` and `submit_b2b_order`.
 - **Reports (`/reports`, `gstr1.ts`)**: Added GSTR-1 CSV/JSON export (`tests/unit/gstr1.test.ts`) and full shop JSON backup.
+
+## 2026-12-05 — v1.0.0 Production Release
+
+- **Full-Repo Audit**: Verified zero `TODO`/`FIXME`/`any`, zero empty handlers or `href="#"`, and `<Suspense>` around all `useSearchParams()`.
+- **PWA & Security**: Added `manifest.json`, `sw.js`, `PwaRegister`, Cloudflare `_headers`, `keep-alive.yml`, and `npm audit` in `ci.yml`.
+- **E2E & Cloud APK**: Added Playwright smoke suite (`tests/e2e/smoke.spec.ts`), `capacitor.config.ts`, and `.github/workflows/build-android.yml`.
+- **Docs**: Bumped `APP_VERSION` to `1.0.0` and rewrote `README.md`.

@@ -5,6 +5,15 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-05
+
+### Added
+- Added PWA offline shell (`public/manifest.json`, `public/icons/*.svg`, `public/sw.js`, `src/components/PwaRegister.tsx`) bypassing Supabase Auth/REST/Edge/Storage.
+- Added Cloudflare Pages security headers (`public/_headers`), Supabase 5-day keep-alive workflow (`.github/workflows/keep-alive.yml`), and `npm audit` reporting in CI.
+- Added Playwright E2E smoke suite (`playwright.config.ts`, `tests/e2e/smoke.spec.ts`).
+- Added Capacitor Android config (`capacitor.config.ts`) and hardened cloud-only APK build workflow (`.github/workflows/build-android.yml`).
+- Bumped `APP_VERSION` to `1.0.0` and rewrote `README.md` with full deployment, BYOK AI, and APK instructions.
+
 ## [0.8.5] - 2026-12-05
 
 ### Added
