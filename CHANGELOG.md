@@ -5,6 +5,14 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-05
+
+### Added
+- Added Deno Edge Function `supabase/functions/scan-bill/index.ts` with 5MB payload limit (`413`), daily shop rate limiting (`429`), encrypted BYOK key decryption with SSRF protection, and fallback Vision AI support.
+- Added canvas image compressor `src/lib/media/compressImage.ts` (1600px/0.78 for bills; 800px/0.60 for POD).
+- Built `/purchases/scan` (`src/app/purchases/scan/page.tsx`) with AI Camera/Image Scan & Manual Purchase Entry tabs, inline missing-key/quota fallback alert, `QuickPartyModal` supplier creation, low-confidence verification grid, and atomic `commit_purchase_bill` RPC integration.
+- Registered `/purchases/scan/` in `src/config/navigation.ts`.
+
 ## [0.6.5] - 2026-12-04
 
 ### Added

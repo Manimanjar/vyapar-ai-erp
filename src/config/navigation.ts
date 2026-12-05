@@ -4,6 +4,7 @@ import {
   Boxes,
   FileText,
   Receipt,
+  ScanLine,
   Settings,
 } from "lucide-react";
 import type { UserRole } from "@/types/database";
@@ -32,6 +33,12 @@ export const NAV_ITEMS: NavItem[] = [
     href: "/inventory/",
     label: "Inventory",
     icon: Boxes,
+    roles: ["owner", "admin", "staff"],
+  },
+  {
+    href: "/purchases/scan/",
+    label: "Purchase Scan",
+    icon: ScanLine,
     roles: ["owner", "admin", "staff"],
   },
   {

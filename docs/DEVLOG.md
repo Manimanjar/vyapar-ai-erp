@@ -47,3 +47,8 @@
 
 - **ESC/POS & Web Bluetooth**: Added `escpos.ts` (58mm/80mm + native QR), `bluetoothPrinter.ts` (20-byte chunked BLE GATT writes), and `web-bluetooth.d.ts`.
 - **PDF & Thermal Receipt**: Added `upiQr.ts`, `pdfGenerator.ts` (`Mani PP` metadata), and `ThermalReceipt.tsx`, wired into `/billing`, `/invoice`, and `/settings` (**Test Wireless Printer**).
+
+## 2026-12-05 — v0.7.0 AI Purchase Bill Scanner & Manual Entry
+
+- **Edge Function (`supabase/functions/scan-bill/index.ts`)**: Added JWT + role check, 5MB limit, daily `ai_scan_logs` quota enforcement, AES-GCM BYOK decryption + SSRF validation, and structured JSON extraction.
+- **Purchase UI (`/purchases/scan`)**: Added client-side image compression (`compressImage.ts`), AI Scan + Manual Entry tabs, supplier resolution, low-confidence amber highlighting, and atomic `commit_purchase_bill` submission.
