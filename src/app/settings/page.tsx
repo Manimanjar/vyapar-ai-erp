@@ -380,10 +380,14 @@ export default function SettingsPage() {
   ];
 
   useEffect(() => {
-    if (!isAdminOrOwner && (activeTab === "shop" || activeTab === "ai" || activeTab === "team")) {
+    if (
+      roleAssignment &&
+      !isAdminOrOwner &&
+      (activeTab === "shop" || activeTab === "ai" || activeTab === "team")
+    ) {
       setActiveTab("security");
     }
-  }, [isAdminOrOwner, activeTab]);
+  }, [roleAssignment, isAdminOrOwner, activeTab]);
 
   return (
     <RoleGuard
