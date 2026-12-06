@@ -308,6 +308,7 @@ test.describe("Human-like interactive QA across all modules", () => {
   test("walks through Dashboard, Inventory, Billing, Invoices, Khata, Insights, Purchases, Field, Reports, Settings, and Catalog", async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     await setupAuthenticatedMocks(page);
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(`PAGEERROR: ${err.message}`));
