@@ -280,6 +280,21 @@ async function setupAuthenticatedMocks(page: Page) {
     });
   });
 
+  await page.route("**/functions/v1/manage-ai-config*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        provider: "gemini",
+        baseUrl: null,
+        model: "gemini-2.5-flash",
+        hasCustomKey: false,
+        keyLast4: null,
+        usingFallbackDefault: true,
+      }),
+    });
+  });
+
   await page.route("**/rest/v1/rpc/get_public_catalog*", async (route) => {
     await route.fulfill({
       status: 200,
