@@ -135,53 +135,74 @@ const MOCK_INVOICES = [
 ];
 
 async function setupAuthenticatedMocks(page: Page) {
-  await page.addInitScript((user) => {
-    const session = {
-      access_token: "mock-jwt-token",
-      refresh_token: "mock-refresh-token",
-      expires_in: 3600,
-      expires_at: 9999999999,
-      token_type: "bearer",
-      user,
-    };
-    window.localStorage.setItem(
-      "sb-rgwowdvsatfkqmapegdl-auth-token",
-      JSON.stringify(session)
-    );
-  }, MOCK_USER);
+  const mockJwt =
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLW93bmVyLTEiLCJleHAiOjk5OTk5OTk5OTl9.sig";
+
+  await page.addInitScript(
+    ({ user, jwt }) => {
+      const session = {
+        access_token: jwt,
+        refresh_token: "mock-refresh-token",
+        expires_in: 3600,
+        expires_at: 9999999999,
+        token_type: "bearer",
+        user,
+      };
+      window.localStorage.setItem(
+        "sb-rgwowdvsatfkqmapegdl-auth-token",
+        JSON.stringify(session)
+      );
+    },
+    { user: MOCK_USER, jwt: mockJwt }
+  );
+
+  await page.route("**/auth/v1/user*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(MOCK_USER),
+    });
+  });
 
   await page.route("**/auth/v1/**", async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ user: MOCK_USER, access_token: "mock-jwt-token" }),
+      body: JSON.stringify({ user: MOCK_USER, access_token: mockJwt }),
     });
   });
 
   await page.route("**/rest/v1/users_roles*", async (route) => {
+    const roleObj = {
+      id: "role-1",
+      shop_id: "shop-1",
+      user_id: "user-owner-1",
+      role: "owner",
+      full_name: "Mani PP",
+      phone: "9914299421",
+      is_active: true,
+      created_at: "2026-12-01T00:00:00Z",
+    };
+    const isSingle = route
+      .request()
+      .headers()
+      ["accept"]?.includes("vnd.pgrst.object+json");
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify([
-        {
-          id: "role-1",
-          shop_id: "shop-1",
-          user_id: "user-owner-1",
-          role: "owner",
-          full_name: "Mani PP",
-          phone: "9914299421",
-          is_active: true,
-          created_at: "2026-12-01T00:00:00Z",
-        },
-      ]),
+      body: JSON.stringify(isSingle ? roleObj : [roleObj]),
     });
   });
 
   await page.route("**/rest/v1/shops*", async (route) => {
+    const isSingle = route
+      .request()
+      .headers()
+      ["accept"]?.includes("vnd.pgrst.object+json");
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify([MOCK_SHOP]),
+      body: JSON.stringify(isSingle ? MOCK_SHOP : [MOCK_SHOP]),
     });
   });
 
