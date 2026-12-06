@@ -156,11 +156,11 @@ async function setupAuthenticatedMocks(page: Page) {
     { user: MOCK_USER, jwt: mockJwt }
   );
 
-  await page.route("**/auth/v1/user*", async (route) => {
+  await page.route("**/rest/v1/**", async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify(MOCK_USER),
+      body: JSON.stringify([]),
     });
   });
 
@@ -176,6 +176,14 @@ async function setupAuthenticatedMocks(page: Page) {
         expires_at: 9999999999,
         token_type: "bearer",
       }),
+    });
+  });
+
+  await page.route("**/auth/v1/user*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(MOCK_USER),
     });
   });
 
@@ -290,14 +298,6 @@ async function setupAuthenticatedMocks(page: Page) {
           },
         ],
       }),
-    });
-  });
-
-  await page.route("**/rest/v1/**", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify([]),
     });
   });
 }
