@@ -342,7 +342,9 @@ test.describe("Human-like interactive QA across all modules", () => {
     await page.goto("/invoices/", { waitUntil: "networkidle" });
     await expect(page.getByText("INV-26-27-00001")).toBeVisible();
     await page.goto("/invoice/?id=inv-1", { waitUntil: "networkidle" });
-    await expect(page.getByText("INV-26-27-00001")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "INV-26-27-00001" })
+    ).toBeVisible();
 
     // 5. Smart Khata: switch tabs
     await page.goto("/khata/", { waitUntil: "networkidle" });
