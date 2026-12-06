@@ -168,7 +168,14 @@ async function setupAuthenticatedMocks(page: Page) {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ user: MOCK_USER, access_token: mockJwt }),
+      body: JSON.stringify({
+        user: MOCK_USER,
+        access_token: mockJwt,
+        refresh_token: "mock-refresh-token",
+        expires_in: 3600,
+        expires_at: 9999999999,
+        token_type: "bearer",
+      }),
     });
   });
 
