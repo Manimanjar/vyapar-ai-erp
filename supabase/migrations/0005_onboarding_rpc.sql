@@ -1,7 +1,18 @@
--- VyaparAI ERP Onboarding RLS & Atomic Shop Creation RPC
+-- VyaparAI ERP Onboarding RLS & Initial Owner Bootstrap
 -- Author: Mani PP
 
--- 1. Allow initial owner bootstrap in guard_users_roles_escalation()
+-- 1. Track shop creator so INSERT ... RETURNING id passes SELECT RLS during onboarding
+ALTER TABLE shops
+  ADD COLUMN IF NOT EXISTS created_by UUID DEFAULT auth.uid();
+
+DROP POLICY IF EXISTS shops_select_member ON shops;
+CREATE POLICY shops_select_member ON shops
+  FOR SELECT USING (
+    created_by = auth.uid()
+    OR user_has_shop_role(id, ARRAY['owner', 'admin', 'cashier', 'staff', 'salesman', 'delivery']::user_role[])
+  );
+
+-- 2. Allow initial owner bootstrap in guard_users_roles_escalation()
 CREATE OR REPLACE FUNCTION guard_users_roles_escalation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -58,7 +69,7 @@ BEGIN
 END;
 $$;
 
--- 2. Safe INSERT policies for authenticated shop onboarding
+-- 3. Safe INSERT policies for authenticated shop onboarding
 DROP POLICY IF EXISTS shops_insert_authenticated ON shops;
 CREATE POLICY shops_insert_authenticated ON shops
   FOR INSERT TO authenticated
