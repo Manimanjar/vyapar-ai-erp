@@ -9,6 +9,24 @@ export interface UseBarcodeScannerOptions {
   onScan: (code: string) => void;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement) {
+    const type = (target.getAttribute("type") ?? "text").toLowerCase();
+    // Checkboxes/buttons do not consume text, but we never want wedge input
+    // hijacked while the user is focused in a form control.
+    if (["button", "submit", "reset", "checkbox", "radio"].includes(type)) {
+      return false;
+    }
+    return true;
+  }
+  return (
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  );
+}
+
 export function useBarcodeScanner({
   enabled = true,
   minLength = 4,
@@ -24,24 +42,25 @@ export function useBarcodeScanner({
     if (!enabled || typeof window === "undefined") return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isTextInput =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target?.isContentEditable === true;
+      // Never treat keystrokes inside text inputs/modals as a hardware wedge
+      // scan. Previously a fast "type + Enter" in an input could fire a scan.
+      if (isEditableTarget(e.target)) {
+        bufferRef.current = "";
+        lastKeyTimeRef.current = 0;
+        return;
+      }
 
+      if (e.repeat) return;
       const now = Date.now();
       const delta = now - lastKeyTimeRef.current;
 
       if (e.key === "Enter") {
         const scanned = bufferRef.current.trim();
+        const lastDelta = now - lastKeyTimeRef.current;
         bufferRef.current = "";
         lastKeyTimeRef.current = 0;
 
-        if (scanned.length >= minLength) {
-          if (isTextInput && delta > maxInterKeyMs) {
-            return;
-          }
+        if (scanned.length >= minLength && lastDelta <= maxInterKeyMs * 2) {
           e.preventDefault();
           onScanRef.current(scanned);
         }
@@ -50,8 +69,8 @@ export function useBarcodeScanner({
 
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (delta > maxInterKeyMs) {
-          bufferRef.current = isTextInput ? "" : e.key;
-        } else {
+          bufferRef.current = e.key;
+        } else if (bufferRef.current.length < 128) {
           bufferRef.current += e.key;
         }
         lastKeyTimeRef.current = now;

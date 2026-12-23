@@ -9,20 +9,53 @@ import type {
   RecordPartyPaymentParams,
 } from "@/types/database";
 import type { SalesOrderInput } from "@/lib/validators/field";
+import type { BatchInput, ProductInput } from "@/lib/validators/inventory";
+import type { PartyType } from "@/types/database";
 
 export type SyncOperationType =
   | "create_sale_invoice"
   | "record_party_payment"
   | "commit_purchase_bill"
-  | "sales_order";
+  | "sales_order"
+  | "upsert_product"
+  | "add_batch"
+  | "create_party";
 
 export type SyncItemStatus = "pending" | "syncing" | "conflict" | "failed";
+
+export interface UpsertProductPayload {
+  shop_id: string;
+  product_id: string;
+  data: ProductInput;
+}
+
+export interface AddBatchPayload {
+  shop_id: string;
+  batch_id: string;
+  data: BatchInput;
+}
+
+export interface CreatePartyPayload {
+  shop_id: string;
+  party_id: string;
+  type: PartyType;
+  name: string;
+  phone: string | null;
+  gstin: string | null;
+  state_code: string | null;
+  address: string | null;
+  credit_limit: number;
+  opening_balance: number;
+}
 
 export type SyncPayload =
   | CreateSaleInvoiceParams
   | RecordPartyPaymentParams
   | CommitPurchaseBillParams
-  | SalesOrderInput;
+  | SalesOrderInput
+  | UpsertProductPayload
+  | AddBatchPayload
+  | CreatePartyPayload;
 
 export interface SyncQueueItem {
   id?: number;

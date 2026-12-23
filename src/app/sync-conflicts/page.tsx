@@ -6,6 +6,7 @@ import { RoleGuard } from "@/components/auth/RoleGuard";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge, Button, Card, Input } from "@/components/ui";
 import { offlineDb, type SyncQueueItem } from "@/lib/offline/db";
+import { computeOfflineInvoiceTotals } from "@/lib/services/billingService";
 import { executeSyncItemWithSupabase } from "@/lib/offline/supabaseExecutor";
 import { syncEngine } from "@/lib/offline/syncEngine";
 import type { CreateSaleInvoiceParams } from "@/types/database";
@@ -56,7 +57,25 @@ export default function SyncConflictsPage() {
           const edited = qtyEdits[`${item.id}:${idx}`];
           return edited !== undefined ? { ...line, qty_base: edited } : line;
         });
-        updatedPayload = { ...invoicePayload, p_items: updatedItems };
+        const draftPayload: CreateSaleInvoiceParams = {
+          ...invoicePayload,
+          p_items: updatedItems,
+        };
+        try {
+          const totals = await computeOfflineInvoiceTotals(draftPayload);
+          const newGrand = Number(totals.grandTotal);
+          if (Number.isFinite(newGrand)) {
+            const paid = Number(draftPayload.p_amount_paid) || 0;
+            draftPayload.p_amount_paid = Math.min(
+              Math.max(paid, 0),
+              newGrand
+            );
+            draftPayload.p_round_off = Number(totals.roundOff) || 0;
+          }
+        } catch {
+          // Server remains authoritative if cached product data is missing.
+        }
+        updatedPayload = draftPayload;
       }
 
       await offlineDb.syncQueue.update(item.id, {
@@ -64,6 +83,7 @@ export default function SyncConflictsPage() {
         status: "pending",
         errorCode: null,
         errorMessage: null,
+        retryCount: 0,
       });
 
       await syncEngine.processQueue(executeSyncItemWithSupabase);
@@ -77,6 +97,24 @@ export default function SyncConflictsPage() {
     if (item.id === undefined) return;
     setBusyId(item.id);
     try {
+      // Undo the optimistic batch deduction made when the offline sale was
+      // queued, otherwise discarding a draft permanently loses local stock.
+      if (item.operationType === "create_sale_invoice") {
+        const payload = item.payload as CreateSaleInvoiceParams;
+        for (const line of payload.p_items ?? []) {
+          if (!line.batch_id) continue;
+          const batch = await offlineDb.batches.get(line.batch_id);
+          if (!batch) continue;
+          const restoreQty =
+            Math.max(0, Math.floor(Number(line.qty_base) || 0)) +
+            Math.max(0, Math.floor(Number(line.free_qty_base) || 0));
+          if (restoreQty <= 0) continue;
+          await offlineDb.batches.update(batch.id, {
+            qty_available_base: batch.qty_available_base + restoreQty,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
       await offlineDb.syncQueue.delete(item.id);
       await loadQueue();
     } finally {
@@ -118,8 +156,8 @@ export default function SyncConflictsPage() {
           ) : items.length === 0 ? (
             <Card>
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                All offline operations are synced. Zero pending or conflicted
-                items.
+                All offline operations are synced. Zero pending, conflicted,
+                or failed items.
               </p>
             </Card>
           ) : (

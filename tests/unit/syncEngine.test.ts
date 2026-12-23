@@ -102,4 +102,37 @@ describe("OfflineSyncEngine", () => {
     ]);
     expect(await db.syncQueue.count()).toBe(0);
   });
+
+  it("moves permanent validation failures straight to failed without retrying", async () => {
+    await engine.enqueue("create_sale_invoice", SAMPLE_INVOICE_PAYLOAD);
+    const executor = vi.fn(async () => {
+      throw new Error("INVALID_INPUT: Amount paid must be between 0 and grand total");
+    });
+
+    const firstRun = await engine.processQueue(executor);
+    expect(firstRun.failed).toBe(1);
+    expect(firstRun.failedCount).toBe(1);
+    expect(firstRun.pendingCount).toBe(0);
+    expect(executor).toHaveBeenCalledTimes(1);
+
+    const secondRun = await engine.processQueue(executor);
+    expect(secondRun.processed).toBe(0);
+    expect(executor).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers rows stranded in syncing after a crash and processes them", async () => {
+    const queued = await engine.enqueue(
+      "create_sale_invoice",
+      SAMPLE_INVOICE_PAYLOAD
+    );
+    await db.syncQueue.update(queued.id!, { status: "syncing" });
+
+    const executor = vi.fn(async () => {});
+    const summary = await engine.processQueue(executor);
+    expect(summary.synced).toBe(1);
+    expect(summary.pendingCount).toBe(0);
+    expect(summary.failedCount).toBe(0);
+    expect(executor).toHaveBeenCalledTimes(1);
+    expect(await db.syncQueue.count()).toBe(0);
+  });
 });

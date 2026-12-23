@@ -15,6 +15,7 @@ export interface ThermalReceiptProps {
   partyName: string;
   items: Array<{ name: string; qtyLabel: string; amount: string }>;
   subtotal: string;
+  discountTotal?: string;
   cgstTotal: string;
   sgstTotal: string;
   igstTotal: string;
@@ -34,6 +35,7 @@ export function ThermalReceipt({
   partyName,
   items,
   subtotal,
+  discountTotal,
   cgstTotal,
   sgstTotal,
   igstTotal,
@@ -58,7 +60,7 @@ export function ThermalReceipt({
 
   return (
     <div
-      className={`hidden print:block mx-auto bg-white p-2 font-mono text-[11px] leading-tight text-black ${
+      className={`thermal-receipt-print hidden print:block mx-auto bg-white p-2 font-mono text-[11px] leading-tight text-black ${
         paperWidth === 58 ? "w-[58mm]" : "w-[80mm]"
       }`}
     >
@@ -93,6 +95,12 @@ export function ThermalReceipt({
           <span>Subtotal</span>
           <span>Rs.{subtotal}</span>
         </div>
+        {discountTotal && Number(discountTotal) > 0 ? (
+          <div className="flex justify-between">
+            <span>Discount</span>
+            <span>-Rs.{discountTotal}</span>
+          </div>
+        ) : null}
         {Number(cgstTotal) > 0 || Number(sgstTotal) > 0 ? (
           <>
             <div className="flex justify-between">

@@ -2,7 +2,7 @@
 
 [![Engineered by Mani PP](https://img.shields.io/badge/Engineered%20by-Mani%20PP-4f46e5?style=flat-square)](https://github.com/Manimanjar/vyapar-ai-erp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald?style=flat-square)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.0.0-slate?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.0.2-slate?style=flat-square)](CHANGELOG.md)
 
 **Offline-First GST Billing, Inventory & Business OS** — built on Next.js 15 static export, Dexie.js IndexedDB, `decimal.js`, Supabase PostgreSQL, and Capacitor Android.
 
@@ -12,7 +12,7 @@
 
 | Module | Route | Roles | Key Capabilities |
 | :--- | :--- | :--- | :--- |
-| **Core POS & GST** | `/billing`, `/invoices`, `/invoice` | `owner`, `admin`, `cashier` | Offline-first billing, FEFO batching, Packs+Loose, Split Pay, Credit Notes |
+| **Core POS & GST** | `/billing`, `/invoices`, `/invoice` | `owner`, `admin`, `cashier` | Offline-first billing, FEFO batching, Packs+Loose, Bill Discount, Split Pay, Credit Notes, Printable Loose-Item Barcode Labels |
 | **AI Bill Scanner** | `/purchases/scan` | `owner`, `admin`, `staff` | Encrypted BYOK Vision OCR, low-confidence grid, ₹0 Manual Entry |
 | **eOwner** | `/dashboard`, `/insights`, `/reports`, `/khata` | `owner`, `admin` | Live KPIs, 7-day chart, 30/60/90d expiry & AI reorder POs, GSTR-1 CSV/JSON, Smart Khata |
 | **eOrder** | `/field/orders` | `owner`, `admin`, `salesman` | Offline field booking, GPS check-in, 1-click **Convert to POS Bill** |
@@ -23,7 +23,8 @@
 
 ## Barcode & Wireless Printer Guide
 
-- **Camera Barcode**: Built on `html5-qrcode` (EAN-13, EAN-8, UPC-A/E, Code-128, Code-39, QR) with torch & camera switch.
+- **Camera / Manual Barcode**: Built on `html5-qrcode` (EAN-13, EAN-8, UPC-A/E, Code-128, Code-39, QR) with torch, camera switch, and manual code entry when no camera is available.
+- **Loose-Item Barcode Labels**: Products without a printed barcode get a deterministic `VY<8 hex>` Code-39 label (printable 2-up/3-up sheet from `/inventory`); the same code scans into POS and stock search. Barcode, SKU, and label code all resolve to the product.
 - **USB / Bluetooth Counter Gun**: Global keyboard-wedge listener (`useBarcodeScanner.ts`) works automatically on `/inventory` and `/billing`.
 - **Wireless Thermal Printing**:
   - **Bluetooth ESC/POS** (`58mm` / `80mm`) via Web Bluetooth GATT + native UPI QR printing.
@@ -44,11 +45,13 @@
 ## Zero-Cost Deployment Guide
 
 ### 1. Supabase Setup
-1. Create a free Supabase project and run migrations `0001` through `0004` in order from `supabase/migrations/`:
+1. Create a free Supabase project and run migrations `0001` through `0006` in order from `supabase/migrations/`:
    - `0001_core_schema.sql`
    - `0002_rls_and_rpcs.sql`
    - `0003_security_and_settings.sql`
    - `0004_team_storage_and_stock_rpc.sql`
+   - `0005_onboarding_rpc.sql`
+   - `0006_audit_hardening_and_bill_discount.sql`
 2. Deploy Edge Functions (`manage-ai-config`, `scan-bill`) and set Edge Secret:
    - `APP_ENCRYPTION_KEY`: strong random 32+ char secret for AES-GCM BYOK encryption.
    - Optional fallback secrets: `DEFAULT_AI_VISION_API_KEY`, `DEFAULT_AI_VISION_BASE_URL`, `DEFAULT_AI_VISION_MODEL`.

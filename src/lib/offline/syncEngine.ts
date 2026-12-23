@@ -14,6 +14,7 @@ export interface SyncSummary {
   failed: number;
   pendingCount: number;
   conflictCount: number;
+  failedCount: number;
 }
 
 export interface SyncExecutionError {
@@ -31,6 +32,17 @@ const CONFLICT_ERROR_CODES = new Set([
   "EXPIRED_BATCH",
 ]);
 
+const PERMANENT_ERROR_CODES = new Set([
+  "INVALID_INPUT",
+  "NOT_FOUND",
+  "UNAUTHORIZED",
+  "PRIVILEGE_ESCALATION",
+  "ALREADY_VOIDED",
+  "IMMUTABLE_RECORD",
+  "DUPLICATE_BARCODE",
+  "RATE_LIMIT_EXCEEDED",
+]);
+
 function extractErrorDetails(error: unknown): {
   code: string;
   message: string;
@@ -40,6 +52,11 @@ function extractErrorDetails(error: unknown): {
     for (const conflictCode of CONFLICT_ERROR_CODES) {
       if (rawMsg.includes(conflictCode)) {
         return { code: conflictCode, message: rawMsg };
+      }
+    }
+    for (const permanentCode of PERMANENT_ERROR_CODES) {
+      if (rawMsg.includes(permanentCode)) {
+        return { code: permanentCode, message: rawMsg };
       }
     }
     const maybeCode = (error as { code?: unknown }).code;
@@ -52,6 +69,14 @@ function extractErrorDetails(error: unknown): {
     const record = error as { code?: unknown; message?: unknown };
     const message =
       typeof record.message === "string" ? record.message : "Unknown sync error";
+    for (const knownCode of [
+      ...Array.from(CONFLICT_ERROR_CODES),
+      ...Array.from(PERMANENT_ERROR_CODES),
+    ]) {
+      if (message.includes(knownCode)) {
+        return { code: knownCode, message };
+      }
+    }
     const code =
       typeof record.code === "string" ? record.code : "SYNC_ERROR";
     return { code, message };
@@ -117,7 +142,11 @@ export class OfflineSyncEngine {
     return { ...item, id };
   }
 
-  async getCounts(): Promise<{ pendingCount: number; conflictCount: number }> {
+  async getCounts(): Promise<{
+    pendingCount: number;
+    conflictCount: number;
+    failedCount: number;
+  }> {
     const pendingCount = await this.db.syncQueue
       .where("status")
       .equals("pending")
@@ -126,7 +155,11 @@ export class OfflineSyncEngine {
       .where("status")
       .equals("conflict")
       .count();
-    return { pendingCount, conflictCount };
+    const failedCount = await this.db.syncQueue
+      .where("status")
+      .equals("failed")
+      .count();
+    return { pendingCount, conflictCount, failedCount };
   }
 
   async processQueue(executor: SyncExecutor): Promise<SyncSummary> {
@@ -148,6 +181,13 @@ export class OfflineSyncEngine {
     let failed = 0;
 
     try {
+      // Recover rows stranded in "syncing" by a prior crash/refresh so they
+      // become retryable again instead of remaining stuck forever.
+      await this.db.syncQueue
+        .where("status")
+        .equals("syncing")
+        .modify({ status: "pending" });
+
       const pendingItems = await this.db.syncQueue
         .where("status")
         .equals("pending")
@@ -179,8 +219,14 @@ export class OfflineSyncEngine {
             });
             conflicts += 1;
           } else {
-            const nextRetry = item.retryCount + 1;
-            const nextStatus = nextRetry >= this.maxRetries ? "failed" : "pending";
+            const isPermanent = PERMANENT_ERROR_CODES.has(code);
+            const nextRetry = isPermanent
+              ? this.maxRetries
+              : item.retryCount + 1;
+            const nextStatus =
+              isPermanent || nextRetry >= this.maxRetries
+                ? "failed"
+                : "pending";
             await this.db.syncQueue.update(item.id, {
               status: nextStatus,
               errorCode: code,

@@ -42,7 +42,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [isOnline, setIsOnline] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   const [conflictCount, setConflictCount] = useState(0);
+  const [failedCount, setFailedCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
+  const attentionCount = conflictCount + failedCount;
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -63,10 +65,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (!active) return;
       setPendingCount(counts.pendingCount);
       setConflictCount(counts.conflictCount);
+      setFailedCount(counts.failedCount);
     });
     const unsubscribe = syncEngine.subscribe((summary) => {
       setPendingCount(summary.pendingCount);
       setConflictCount(summary.conflictCount);
+      setFailedCount(summary.failedCount);
     });
     return () => {
       active = false;
@@ -81,6 +85,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       const summary = await syncEngine.processQueue(executeSyncItemWithSupabase);
       setPendingCount(summary.pendingCount);
       setConflictCount(summary.conflictCount);
+      setFailedCount(summary.failedCount);
     } finally {
       setSyncing(false);
     }
@@ -154,8 +159,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </span>
                 {!collapsed &&
                 item.href === "/sync-conflicts/" &&
-                conflictCount > 0 ? (
-                  <Badge tone="rose">{conflictCount}</Badge>
+                attentionCount > 0 ? (
+                  <Badge tone="rose">{attentionCount}</Badge>
                 ) : null}
               </Link>
             );
@@ -216,11 +221,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </span>
               ) : null}
             </Button>
-            {conflictCount > 0 ? (
+            {attentionCount > 0 ? (
               <Link href="/sync-conflicts/">
                 <Badge tone="rose">
                   <AlertTriangle className="h-3 w-3" />
-                  {conflictCount} Conflicts
+                  {attentionCount} Sync Issues
                 </Badge>
               </Link>
             ) : null}
@@ -311,8 +316,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       <Icon className="h-4 w-4" />
                       <span>{item.label}</span>
                     </span>
-                    {item.href === "/sync-conflicts/" && conflictCount > 0 ? (
-                      <Badge tone="rose">{conflictCount}</Badge>
+                    {item.href === "/sync-conflicts/" && attentionCount > 0 ? (
+                      <Badge tone="rose">{attentionCount}</Badge>
                     ) : null}
                   </Link>
                 );

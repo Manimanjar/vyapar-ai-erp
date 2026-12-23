@@ -1,1 +1,41 @@
 @import "tailwindcss";
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  .thermal-receipt-print,
+  .thermal-receipt-print *,
+  .label-sheet-print,
+  .label-sheet-print * {
+    visibility: visible !important;
+  }
+  .thermal-receipt-print,
+  .label-sheet-print {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    background: #ffffff !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  [role="dialog"] {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    display: block !important;
+    padding: 0 !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+  }
+  [role="dialog"] > div {
+    max-height: none !important;
+    max-width: none !important;
+    width: auto !important;
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+}

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  baseUnitsToPackLoose,
   calculateInvoiceTotals,
   calculateLineItem,
   formatBaseUnits,
   getIndianFYCode,
+  normalizePackLoose,
   toBaseUnits,
+  toSafeNonNegativeInt,
 } from "@/lib/math/gstEngine";
 
 describe("gstEngine", () => {
@@ -109,5 +112,140 @@ describe("gstEngine", () => {
     expect(getIndianFYCode(new Date("2026-04-01T00:00:00Z"))).toBe("26-27");
     expect(getIndianFYCode(new Date("2027-03-31T00:00:00Z"))).toBe("26-27");
     expect(getIndianFYCode(new Date("2026-02-15T00:00:00Z"))).toBe("25-26");
+  });
+
+  it("auto-applies percent bill discount proportionally as cart total changes", () => {
+    const oneLine = calculateInvoiceTotals(
+      [
+        {
+          qtyBase: 1,
+          unitRateBase: "100",
+          gstRate: "0",
+          taxMode: "exclusive",
+        },
+      ],
+      "27",
+      "27",
+      { type: "percent", value: "10" }
+    );
+    expect(oneLine.billDiscountTotal).toBe("10.00");
+    expect(oneLine.subtotal).toBe("90.00");
+    expect(oneLine.discountTotal).toBe("10.00");
+    expect(oneLine.grandTotal).toBe("90.00");
+    expect(oneLine.lines[0]?.billDiscountAmount).toBe("10.00");
+
+    const twoLines = calculateInvoiceTotals(
+      [
+        {
+          qtyBase: 2,
+          unitRateBase: "100",
+          gstRate: "0",
+          taxMode: "exclusive",
+        },
+        {
+          qtyBase: 1,
+          unitRateBase: "100",
+          gstRate: "0",
+          taxMode: "exclusive",
+        },
+      ],
+      "27",
+      "27",
+      { type: "percent", value: "10" }
+    );
+    // 300 total -> 30 bill discount split 20 / 10
+    expect(twoLines.billDiscountTotal).toBe("30.00");
+    expect(twoLines.lines[0]?.billDiscountAmount).toBe("20.00");
+    expect(twoLines.lines[1]?.billDiscountAmount).toBe("10.00");
+    expect(twoLines.subtotal).toBe("270.00");
+  });
+
+  it("distributes flat bill discount with exact paise reconciliation", () => {
+    const totals = calculateInvoiceTotals(
+      [10, 10, 10].map(() => ({
+        qtyBase: 1,
+        unitRateBase: "10",
+        gstRate: "0",
+        taxMode: "exclusive",
+      })),
+      "27",
+      "27",
+      { type: "flat", value: "10" }
+    );
+    expect(totals.billDiscountTotal).toBe("10.00");
+    const allocated = totals.lines.reduce(
+      (sum, line) => sum + Number(line.billDiscountAmount),
+      0
+    );
+    expect(allocated.toFixed(2)).toBe("10.00");
+    expect(totals.subtotal).toBe("20.00");
+    expect(totals.grandTotal).toBe("20.00");
+  });
+
+  it("handles bill-level discount together with GST and clamps excessive discounts", () => {
+    const totals = calculateInvoiceTotals(
+      [
+        {
+          qtyBase: 1,
+          unitRateBase: "118",
+          gstRate: "18",
+          taxMode: "inclusive",
+        },
+      ],
+      "27",
+      "27",
+      { type: "percent", value: "150" }
+    );
+    // Clamped to 100% -> zero payable
+    expect(totals.billDiscountTotal).toBe("118.00");
+    expect(totals.subtotal).toBe("0.00");
+    expect(totals.grandTotal).toBe("0.00");
+
+    const clampedFlat = calculateInvoiceTotals(
+      [
+        {
+          qtyBase: 1,
+          unitRateBase: "50",
+          gstRate: "0",
+          taxMode: "exclusive",
+        },
+      ],
+      "27",
+      "27",
+      { type: "flat", value: "999" }
+    );
+    expect(clampedFlat.billDiscountTotal).toBe("50.00");
+    expect(clampedFlat.grandTotal).toBe("0.00");
+  });
+
+  it("keeps zero-quantity lines billable at zero instead of forcing qty 1", () => {
+    const totals = calculateInvoiceTotals(
+      [
+        {
+          qtyBase: 0,
+          unitRateBase: "100",
+          gstRate: "18",
+          taxMode: "exclusive",
+        },
+      ],
+      "27",
+      "27"
+    );
+    expect(totals.subtotal).toBe("0.00");
+    expect(totals.grandTotal).toBe("0.00");
+    expect(totals.lines[0]?.lineTotal).toBe("0.00");
+  });
+
+  it("normalizes pack/loose quantities safely without fractional base units", () => {
+    expect(normalizePackLoose(1, 15, 10)).toEqual({ packs: 2, loose: 5 });
+    expect(normalizePackLoose(-3, Number.NaN, 10)).toEqual({
+      packs: 0,
+      loose: 0,
+    });
+    expect(normalizePackLoose(2, 0, 1)).toEqual({ packs: 0, loose: 2 });
+    expect(baseUnitsToPackLoose(23, 10)).toEqual({ packs: 2, loose: 3 });
+    expect(toSafeNonNegativeInt("12.9")).toBe(12);
+    expect(toSafeNonNegativeInt(undefined)).toBe(0);
+    expect(() => toBaseUnits(1.5, 0, 10)).toThrow();
   });
 });

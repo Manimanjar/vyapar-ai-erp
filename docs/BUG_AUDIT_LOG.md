@@ -22,6 +22,33 @@
 
 ---
 
+## Deep Audit Round 2 — Billing, Offline Sync & Barcode Workflows (2026-12-23, `v1.0.2`)
+
+| Bug ID | Severity | Layer | File | Symptom / Gap | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **BUG-010** | P1 | Offline Sync | `src/lib/services/inventoryService.ts`, `partyService.ts` | Refreshing server inventory/parties deleted offline-created or offline-edited local rows still waiting in `syncQueue`; offline product/batch saves failed instead of queueing. | **FIXED** (pending local rows win over server copies; product/batch/party ops queued) |
+| **BUG-011** | P1 | SQL | `supabase/migrations/0006_audit_hardening_and_bill_discount.sql` | `create_sale_invoice` inserted `qty_base = 0` rows for free FEFO spill (violating CHECK) and could inflate paid quantities; `amount_paid` bounds and inputs were not validated. | **FIXED** (rewritten server-authoritative RPC with paid/free chunk splits, bill discount, bounds) |
+| **BUG-012** | P1 | Billing | `src/app/billing/page.tsx`, `src/lib/math/gstEngine.ts` | Bill-level discount was missing from POS, DB, receipts, PDF, invoice detail, and WhatsApp share. | **FIXED** (percent/flat bill discount with proportional allocation end-to-end) |
+| **BUG-013** | P1 | Offline Billing | `src/lib/services/billingService.ts` | Double-tap/retry of offline checkout could queue duplicate invoices and deduct local batch stock twice. | **FIXED** (idempotency check before local deduction/enqueue) |
+| **BUG-014** | P1 | Barcode | `src/lib/barcode/looseBarcode.ts`, `src/components/barcode/BarcodeLabel.tsx`, `inventory/page.tsx` | Loose/unpackaged items had no scannable code or printable label. | **FIXED** (stable `VY<uuid8>` Code-39 labels + printable sheets; barcode/SKU/label resolution) |
+| **BUG-015** | P2 | Scanner | `src/hooks/useBarcodeScanner.ts`, `BarcodeScannerModal.tsx` | Global wedge listener captured digits while typing in inputs; camera failure blocked manual entry. | **FIXED** (ignore editable targets; manual code entry fallback) |
+| **BUG-016** | P2 | SQL / Security | `0006_audit_hardening_and_bill_discount.sql` | Onboarding policies allowed any authenticated user to claim an existing shop; missing deliveries INSERT policy; global barcode/idempotency uniqueness leaked across shops. | **FIXED** (created_by ownership check, admin delivery insert, per-shop indexes) |
+| **BUG-017** | P2 | SQL | `0006_audit_hardening_and_bill_discount.sql` | `submit_b2b_order` priced orders from expired/out-of-stock or non-public batches and accepted malformed items/phone. | **FIXED** (validates object shape, qty, name/phone, active non-expired in-stock batches) |
+| **BUG-018** | P2 | Offline Sync | `src/lib/offline/syncEngine.ts`, `AppShell.tsx`, `sync-conflicts/page.tsx` | Queue rows stuck in `syncing` after a crash never retried; failed syncs were not surfaced; discarding a queued invoice did not restore local stock. | **FIXED** (recover stranded rows, failed-count badge, stock restoration on discard) |
+| **BUG-019** | P2 | SQL / Security | `0006_audit_hardening_and_bill_discount.sql` | `shops` updates were not guarded, allowing non-owner admins to alter slug/scan limits and any update to change id/creator or clear the invite code. | **FIXED** (`guard_shop_update` trigger with owner-only slug/scan-limit changes) |
+| **BUG-020** | P3 | POS / Invoice | `src/app/billing/page.tsx`, `src/app/invoice/page.tsx` | Negative/NaN quantity, rate, and discount inputs were accepted; invoice labels hid free quantities. | **FIXED** (safe decimal parsing, clamps, stock caps, free-qty labels) |
+
+### Round 2 Verification
+- **TypeScript (`tsc --noEmit`)**: 0 errors.
+- **ESLint (`eslint src tests`)**: 0 errors.
+- **Vitest**: 11/11 test files, 35/35 tests passing (new: `billingOffline`, `inventoryService`, `looseBarcode`, `syncInventoryPreserve`).
+- **Static & Security Audit (`node scripts/bug-bounty-static.mjs`)**: 1 accepted P2 (CSP `'unsafe-inline'`).
+- **Next.js static export build**: 20/20 pages generated.
+- **Playwright E2E**: extended `tests/e2e/human-qa-full.spec.ts` for loose label sheet, manual barcode entry, bill-discount auto-adjust, and checkout; runtime execution requires a Playwright Chromium binary (not installed in this environment).
+- **Not verified live**: migration `0006` on a live Postgres/Supabase instance and physical Android/Bluetooth thermal printer hardware.
+
+---
+
 ## Final Audit Scorecard
 - **Static & Security Scan (`node scripts/bug-bounty-static.mjs`)**: 0 P0/P1 findings (only accepted Next.js static CSP `'unsafe-inline'` note).
 - **Unit Tests (`vitest run`)**: 7/7 test files, 17/17 tests passing.

@@ -8,7 +8,7 @@ export default defineConfig({
     headless: true,
   },
   webServer: {
-    command: "npx --no-install serve out -l 4173",
+    command: "node node_modules/serve/build/main.js out -l 4173",
     port: 4173,
     reuseExistingServer: !process.env.CI,
   },

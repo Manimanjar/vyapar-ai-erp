@@ -58,7 +58,7 @@ const MOCK_BATCHES = [
     mrp: 34,
     purchase_rate: 24,
     sale_rate: 32,
-    qty_available_base: 15,
+    qty_available_base: 45,
     is_active: true,
     created_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-01T00:00:00Z",
@@ -137,6 +137,20 @@ const MOCK_INVOICES = [
 async function setupAuthenticatedMocks(page: Page) {
   const mockJwt =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLW93bmVyLTEiLCJleHAiOjk5OTk5OTk5OTl9.sig";
+
+  await page.addInitScript(() => {
+    // Deterministic no-camera environment so barcode modals fall back to the
+    // manual code-entry workflow in headless CI.
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: async () => [],
+        getUserMedia: async () => {
+          throw new DOMException("No camera", "NotFoundError");
+        },
+      },
+    });
+  });
 
   await page.addInitScript(
     ({ user, jwt }) => {
@@ -280,6 +294,19 @@ async function setupAuthenticatedMocks(page: Page) {
     });
   });
 
+  await page.route("**/rest/v1/rpc/create_sale_invoice*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        invoice_id: "inv-pos-1",
+        invoice_no: "INV-26-27-00002",
+        grand_total: 864,
+        idempotent_replay: false,
+      }),
+    });
+  });
+
   await page.route("**/functions/v1/manage-ai-config*", async (route) => {
     await route.fulfill({
       status: 200,
@@ -347,11 +374,48 @@ test.describe("Human-like interactive QA across all modules", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();
 
-    // 3. Billing: add item to cart + open New Customer modal
+    // Loose-item label sheet (Code-39 SVG) opens and renders scannable labels
+    await page.getByRole("button", { name: "Label" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(
+      page.getByRole("img", { name: "Barcode 8901234567890" }).first()
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    // 3. Billing: tap adds one full pack, bill discount auto-adjusts on scan,
+    // manual barcode entry works without a camera, and checkout posts.
     await page.goto("/billing/", { waitUntil: "networkidle" });
     await expect(page.getByText("Billing Cart")).toBeVisible();
     await page.getByText("Dolo 650mg Strip").first().click();
     await expect(page.getByText("Billing Cart (1 items)")).toBeVisible();
+    await expect(page.getByText(/15 TAB @ ₹32\.0000/)).toBeVisible();
+
+    await page.locator("#bill-discount-value").fill("10");
+    await expect(
+      page.getByText(/Bill discount auto-applied: -₹48\.00/)
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Complete Bill • ₹432\.00/ })
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Scan Barcode" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.locator("#manual-barcode-input").fill("8901234567890");
+    await page.getByRole("button", { name: "Add Code" }).click();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    // Cart total grew to 30 TAB = ₹960 gross; 10% bill discount re-applies.
+    await expect(
+      page.getByText(/Bill discount auto-applied: -₹96\.00/)
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Complete Bill • ₹864\.00/ })
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: /Complete Bill • ₹864\.00/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Invoice Posted" })
+    ).toBeVisible();
+    await expect(page.getByText("Synced to GST ledger")).toBeVisible();
 
     // 4. Invoices & Invoice Detail
     await page.goto("/invoices/", { waitUntil: "networkidle" });

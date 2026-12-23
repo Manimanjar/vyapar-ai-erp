@@ -7,11 +7,17 @@ import {
   Layers,
   Lock,
   Plus,
+  Printer,
   Search,
   Upload,
 } from "lucide-react";
 import { RoleGuard } from "@/components/auth/RoleGuard";
+import { BarcodeLabelSheet } from "@/components/barcode/BarcodeLabel";
 import { BarcodeScannerModal } from "@/components/barcode/BarcodeScannerModal";
+import {
+  getLabelBarcodeValue,
+  resolveProductByBarcode,
+} from "@/lib/barcode/looseBarcode";
 import { CsvImportModal } from "@/components/inventory/CsvImportModal";
 import { AppShell } from "@/components/layout/AppShell";
 import { QuickPartyModal } from "@/components/parties/QuickPartyModal";
@@ -63,6 +69,9 @@ export default function InventoryPage() {
   const [barcodeFieldScanOpen, setBarcodeFieldScanOpen] = useState(false);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
+  const [labelTarget, setLabelTarget] =
+    useState<InventoryProductSummary | null>(null);
+  const [labelCopies, setLabelCopies] = useState("6");
 
   // Product Modal
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -141,11 +150,16 @@ export default function InventoryPage() {
   }, [items, batchTarget]);
 
   const handleBarcodeMatch = useCallback(
-    (code: string) => {
+    (rawCode: string) => {
+      const code = rawCode.trim();
       setSearch(code);
-      const exact = items.find(
-        (i) => i.product.barcode === code || i.product.sku === code
+      const found = resolveProductByBarcode(
+        items.map((i) => i.product),
+        code
       );
+      const exact = found
+        ? items.find((i) => i.product.id === found.id)
+        : undefined;
       if (exact) {
         setBatchTarget(exact);
         pushToast("info", `Scanned: ${exact.product.name}`);
@@ -157,7 +171,8 @@ export default function InventoryPage() {
   );
 
   useBarcodeScanner({
-    enabled: !productModalOpen && !batchTarget && !csvModalOpen,
+    enabled:
+      !productModalOpen && !batchTarget && !csvModalOpen && !labelTarget,
     onScan: handleBarcodeMatch,
   });
 
@@ -231,7 +246,12 @@ export default function InventoryPage() {
       const fresh = await listInventoryWithBatches(shop.id);
       setItems(fresh);
       setProductModalOpen(false);
-      pushToast("success", "Product saved.");
+      pushToast(
+        "success",
+        typeof navigator !== "undefined" && navigator.onLine === false
+          ? "Product saved offline — queued for sync."
+          : "Product saved."
+      );
     } catch (err) {
       pushToast(
         "error",
@@ -270,7 +290,12 @@ export default function InventoryPage() {
       setBNo("");
       setBExpiry("");
       setBQtyBase("0");
-      pushToast("success", "Batch added.");
+      pushToast(
+        "success",
+        typeof navigator !== "undefined" && navigator.onLine === false
+          ? "Batch saved offline — queued for sync."
+          : "Batch added."
+      );
     } catch (err) {
       pushToast(
         "error",
@@ -334,6 +359,7 @@ export default function InventoryPage() {
         item.product.name.toLowerCase().includes(q) ||
         (item.product.sku?.toLowerCase().includes(q) ?? false) ||
         (item.product.barcode?.toLowerCase().includes(q) ?? false) ||
+        getLabelBarcodeValue(item.product).toLowerCase().includes(q) ||
         (item.product.salt_composition?.toLowerCase().includes(q) ?? false);
 
       if (!matchesSearch) return false;
@@ -526,7 +552,7 @@ export default function InventoryPage() {
                   header: "Actions",
                   align: "right",
                   render: (row) => (
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap justify-end gap-2">
                       <Button
                         type="button"
                         size="sm"
@@ -535,6 +561,18 @@ export default function InventoryPage() {
                       >
                         <Layers className="h-3.5 w-3.5" />
                         Batches ({row.batches.length})
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setLabelCopies("6");
+                          setLabelTarget(row);
+                        }}
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Label
                       </Button>
                       <Button
                         type="button"
@@ -587,6 +625,11 @@ export default function InventoryPage() {
                   <Camera className="h-4 w-4" />
                 </Button>
               </div>
+              <p className="text-[11px] text-slate-400 sm:col-span-2">
+                Leave barcode blank for loose items — a stable in-store
+                Code-39 code is generated for printing labels and scanning at
+                billing.
+              </p>
               <Input
                 label="HSN Code"
                 value={pHsn}
@@ -877,6 +920,77 @@ export default function InventoryPage() {
                   </Button>
                 </div>
               </form>
+            </div>
+          ) : null}
+        </Modal>
+
+        <Modal
+          open={Boolean(labelTarget)}
+          onClose={() => setLabelTarget(null)}
+          title={
+            labelTarget
+              ? `Print Labels — ${labelTarget.product.name}`
+              : "Print Labels"
+          }
+          footer={
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setLabelTarget(null)}
+            >
+              Cancel
+            </Button>
+          }
+        >
+          {labelTarget ? (
+            <div className="space-y-4">
+              <div className="no-print flex flex-wrap items-end gap-3">
+                <div className="w-28">
+                  <Input
+                    label="Copies"
+                    type="number"
+                    min={1}
+                    max={48}
+                    value={labelCopies}
+                    onChange={(e) => setLabelCopies(e.target.value)}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  onClick={() => window.print()}
+                  disabled={
+                    !Number.isFinite(Number(labelCopies)) ||
+                    Number(labelCopies) < 1
+                  }
+                >
+                  <Printer className="h-4 w-4" />
+                  Print Label Sheet
+                </Button>
+              </div>
+              <p className="no-print rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-300">
+                Code:{" "}
+                <span className="font-mono">
+                  {getLabelBarcodeValue(labelTarget.product)}
+                </span>
+                {labelTarget.product.barcode
+                  ? " (manufacturer barcode)"
+                  : " (auto-generated loose item code)"}
+              </p>
+              <BarcodeLabelSheet
+                productName={labelTarget.product.name}
+                code={getLabelBarcodeValue(labelTarget.product)}
+                unitLabel={
+                  labelTarget.product.conversion_factor > 1
+                    ? `1 ${labelTarget.product.pack_unit} = ${labelTarget.product.conversion_factor} ${labelTarget.product.loose_unit}`
+                    : labelTarget.product.loose_unit
+                }
+                priceLabel={
+                  labelTarget.nearestValidBatch
+                    ? `MRP ₹${labelTarget.nearestValidBatch.mrp.toFixed(2)}`
+                    : undefined
+                }
+                copies={Number(labelCopies) || 1}
+              />
             </div>
           ) : null}
         </Modal>

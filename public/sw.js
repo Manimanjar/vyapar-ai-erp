@@ -1,4 +1,4 @@
-const CACHE_NAME = "vyapar-ai-erp-v1.0.1";
+const CACHE_NAME = "vyapar-ai-erp-v1.0.2";
 const PRECACHE_URLS = [
   "/",
   "/login/",

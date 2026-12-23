@@ -14,6 +14,7 @@ export interface EscPosReceiptData {
   partyName: string;
   items: EscPosLineItem[];
   subtotal: string;
+  discountTotal?: string;
   cgstTotal: string;
   sgstTotal: string;
   igstTotal: string;
@@ -91,6 +92,9 @@ export function buildEscPosReceipt(data: EscPosReceiptData): Uint8Array {
   pushLine(divider);
 
   pushLine(formatColumns("Subtotal", `Rs.${data.subtotal}`, width));
+  if (data.discountTotal && Number(data.discountTotal) > 0) {
+    pushLine(formatColumns("Discount", `-Rs.${data.discountTotal}`, width));
+  }
   if (Number(data.cgstTotal) > 0 || Number(data.sgstTotal) > 0) {
     pushLine(formatColumns("CGST", `Rs.${data.cgstTotal}`, width));
     pushLine(formatColumns("SGST", `Rs.${data.sgstTotal}`, width));

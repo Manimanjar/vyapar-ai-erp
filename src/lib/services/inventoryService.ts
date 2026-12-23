@@ -1,4 +1,5 @@
 import { offlineDb } from "@/lib/offline/db";
+import { syncEngine } from "@/lib/offline/syncEngine";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import type { BatchInput, ProductInput } from "@/lib/validators/inventory";
 import type { Batch, Product } from "@/types/database";
@@ -22,6 +23,24 @@ export interface InventoryProductSummary {
 
 function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function isNavigatorOnline(): boolean {
+  return typeof navigator === "undefined" ? true : navigator.onLine !== false;
+}
+
+function isNetworkErrorMessage(message: string | undefined): boolean {
+  const msg = (message ?? "").toLowerCase();
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("network request failed") ||
+    msg.includes("load failed") ||
+    msg.includes("fetch failed") ||
+    msg.includes("timeout") ||
+    msg.includes("offline") ||
+    msg.includes("socket")
+  );
 }
 
 export function getBatchExpiryStatus(
@@ -54,7 +73,7 @@ export async function syncInventoryFromSupabase(shopId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) return;
 
-  const [{ data: prodData }, { data: batchData }] = await Promise.all([
+  const [{ data: prodData }, { data: batchData }, queued] = await Promise.all([
     supabase
       .from("products")
       .select("*")
@@ -65,19 +84,57 @@ export async function syncInventoryFromSupabase(shopId: string): Promise<void> {
       .select("*")
       .eq("shop_id", shopId)
       .order("expiry_date", { ascending: true }),
+    offlineDb.syncQueue
+      .where("status")
+      .anyOf(["pending", "syncing"])
+      .toArray(),
   ]);
 
+  // Preserve locally created/edited rows still awaiting sync so a refresh does
+  // not wipe optimistic offline inventory before the queue drains.
+  const pendingProductIds = new Set<string>();
+  const pendingBatchIds = new Set<string>();
+  for (const item of queued) {
+    if (item.operationType === "upsert_product") {
+      const p = item.payload as { product_id?: string };
+      if (p.product_id) pendingProductIds.add(p.product_id);
+    } else if (item.operationType === "add_batch") {
+      const p = item.payload as { batch_id?: string };
+      if (p.batch_id) pendingBatchIds.add(p.batch_id);
+    }
+  }
+
   if (prodData) {
+    const serverProducts = prodData as Product[];
+    // Pending local rows win even when the server already has an older copy
+    // (offline edit of an existing product).
+    const preserved = pendingProductIds.size
+      ? (
+          await offlineDb.products.where("shop_id").equals(shopId).toArray()
+        ).filter((p) => pendingProductIds.has(p.id))
+      : [];
     await offlineDb.products.where("shop_id").equals(shopId).delete();
-    if (prodData.length > 0) {
-      await offlineDb.products.bulkPut(prodData as Product[]);
+    if (serverProducts.length > 0) {
+      await offlineDb.products.bulkPut(serverProducts);
+    }
+    if (preserved.length > 0) {
+      await offlineDb.products.bulkPut(preserved);
     }
   }
 
   if (batchData) {
+    const serverBatches = batchData as Batch[];
+    const preserved = pendingBatchIds.size
+      ? (
+          await offlineDb.batches.where("shop_id").equals(shopId).toArray()
+        ).filter((b) => pendingBatchIds.has(b.id))
+      : [];
     await offlineDb.batches.where("shop_id").equals(shopId).delete();
-    if (batchData.length > 0) {
-      await offlineDb.batches.bulkPut(batchData as Batch[]);
+    if (serverBatches.length > 0) {
+      await offlineDb.batches.bulkPut(serverBatches);
+    }
+    if (preserved.length > 0) {
+      await offlineDb.batches.bulkPut(preserved);
     }
   }
 }
@@ -108,24 +165,28 @@ export async function listInventoryWithBatches(
       let totalValidQtyBase = 0;
       let totalExpiredQtyBase = 0;
       let nearestValidBatch: Batch | null = null;
-      let worstStatus: ExpiryStatus = "HEALTHY";
 
       for (const batch of productBatches) {
         if (!batch.is_active) continue;
         const status = getBatchExpiryStatus(batch.expiry_date, todayIso);
         if (status === "EXPIRED") {
           totalExpiredQtyBase += batch.qty_available_base;
-          if (batch.qty_available_base > 0 && nearestValidBatch === null) {
-            worstStatus = "EXPIRED";
-          }
         } else {
           totalValidQtyBase += batch.qty_available_base;
           if (batch.qty_available_base > 0 && nearestValidBatch === null) {
             nearestValidBatch = batch;
-            worstStatus = status;
           }
         }
       }
+
+      // Expired stock always takes precedence over healthy stock; otherwise
+      // the worst/nearest valid batch status drives the badge.
+      const expiryStatus: ExpiryStatus =
+        totalExpiredQtyBase > 0
+          ? "EXPIRED"
+          : nearestValidBatch
+            ? getBatchExpiryStatus(nearestValidBatch.expiry_date, todayIso)
+            : "HEALTHY";
 
       return {
         product,
@@ -133,7 +194,7 @@ export async function listInventoryWithBatches(
         totalValidQtyBase,
         totalExpiredQtyBase,
         nearestValidBatch,
-        expiryStatus: worstStatus,
+        expiryStatus,
         isLowStock: totalValidQtyBase <= product.reorder_level_base,
       };
     });
@@ -144,16 +205,39 @@ export async function upsertProduct(
   input: ProductInput,
   productId?: string
 ): Promise<Product> {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    throw new Error("Supabase is not configured");
+  const existing = productId
+    ? await offlineDb.products.get(productId)
+    : undefined;
+  const nowIso = new Date().toISOString();
+  const normalizedBarcode = input.barcode?.trim() || null;
+  const normalizedSku = input.sku?.trim() || null;
+
+  // Client-side per-shop barcode uniqueness check (mirrors DB unique index).
+  if (normalizedBarcode) {
+    const siblings = await offlineDb.products
+      .where("shop_id")
+      .equals(shopId)
+      .toArray();
+    const duplicate = siblings.find(
+      (p) =>
+        p.id !== productId &&
+        (p.barcode ?? "").trim().toUpperCase() ===
+          normalizedBarcode.toUpperCase()
+    );
+    if (duplicate) {
+      throw new Error(
+        `DUPLICATE_BARCODE: Barcode "${normalizedBarcode}" is already assigned to ${duplicate.name}.`
+      );
+    }
   }
 
-  const payload = {
+  const resolvedId = productId ?? crypto.randomUUID();
+  const localProduct: Product = {
+    id: resolvedId,
     shop_id: shopId,
     name: input.name.trim(),
-    sku: input.sku?.trim() || null,
-    barcode: input.barcode?.trim() || null,
+    sku: normalizedSku,
+    barcode: normalizedBarcode,
     hsn_code: input.hsn_code?.trim() || null,
     category: input.category?.trim() || null,
     salt_composition: input.salt_composition?.trim() || null,
@@ -165,61 +249,167 @@ export async function upsertProduct(
     reorder_level_base: input.reorder_level_base,
     preferred_supplier_id: input.preferred_supplier_id ?? null,
     is_public_catalog: input.is_public_catalog,
-    updated_at: new Date().toISOString(),
+    created_at: existing?.created_at ?? nowIso,
+    updated_at: nowIso,
   };
 
-  const query = productId
-    ? supabase
-        .from("products")
-        .update(payload)
-        .eq("id", productId)
-        .eq("shop_id", shopId)
-        .select("*")
-        .single()
-    : supabase.from("products").insert(payload).select("*").single();
+  const supabase = getSupabaseClient();
+  let fallbackToQueue = !supabase || !isNavigatorOnline();
 
-  const { data, error } = await query;
-  if (error || !data) {
-    throw new Error(error?.message ?? "Failed to save product");
+  if (supabase && !fallbackToQueue) {
+    const payload = {
+      shop_id: shopId,
+      name: localProduct.name,
+      sku: localProduct.sku,
+      barcode: localProduct.barcode,
+      hsn_code: localProduct.hsn_code,
+      category: localProduct.category,
+      salt_composition: localProduct.salt_composition,
+      tax_mode: localProduct.tax_mode,
+      gst_rate: localProduct.gst_rate,
+      pack_unit: localProduct.pack_unit,
+      loose_unit: localProduct.loose_unit,
+      conversion_factor: localProduct.conversion_factor,
+      reorder_level_base: localProduct.reorder_level_base,
+      preferred_supplier_id: localProduct.preferred_supplier_id,
+      is_public_catalog: localProduct.is_public_catalog,
+      updated_at: nowIso,
+    };
+    try {
+      const query = productId
+        ? supabase
+            .from("products")
+            .update(payload)
+            .eq("id", productId)
+            .eq("shop_id", shopId)
+            .select("*")
+            .single()
+        : supabase.from("products").insert(payload).select("*").single();
+      const { data, error } = await query;
+      if (!error && data) {
+        const saved = data as Product;
+        await offlineDb.products.put(saved);
+        return saved;
+      }
+      if (error) {
+        const networkish = isNetworkErrorMessage(error.message);
+        const uniqueViolation =
+          error.code === "23505" ||
+          (error.message ?? "").toLowerCase().includes("duplicate key");
+        if (uniqueViolation) {
+          throw new Error(
+            `DUPLICATE_BARCODE: ${error.message || "Barcode/SKU already exists."}`
+          );
+        }
+        if (networkish || !isNavigatorOnline()) {
+          fallbackToQueue = true;
+        } else {
+          throw new Error(error.message ?? "Failed to save product");
+        }
+      } else {
+        throw new Error("Failed to save product");
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      if (message.startsWith("DUPLICATE_BARCODE")) throw err;
+      if (isNetworkErrorMessage(message) || !isNavigatorOnline()) {
+        fallbackToQueue = true;
+      } else {
+        throw err;
+      }
+    }
   }
 
-  const saved = data as Product;
-  await offlineDb.products.put(saved);
-  return saved;
+  if (fallbackToQueue) {
+    await offlineDb.products.put(localProduct);
+    await syncEngine.enqueue(
+      "upsert_product",
+      { shop_id: shopId, product_id: resolvedId, data: input },
+      `upsert-product-${resolvedId}-${crypto.randomUUID()}`
+    );
+    return localProduct;
+  }
+
+  throw new Error("Failed to save product");
 }
 
 export async function addBatch(
   shopId: string,
   input: BatchInput
 ): Promise<Batch> {
+  const nowIso = new Date().toISOString();
+  const batchId = crypto.randomUUID();
+  const localBatch: Batch = {
+    id: batchId,
+    shop_id: shopId,
+    product_id: input.product_id,
+    batch_no: input.batch_no.trim(),
+    expiry_date: input.expiry_date || null,
+    mrp: input.mrp,
+    purchase_rate: input.purchase_rate,
+    sale_rate: input.sale_rate,
+    qty_available_base: input.qty_available_base,
+    is_active: input.is_active,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
   const supabase = getSupabaseClient();
-  if (!supabase) {
-    throw new Error("Supabase is not configured");
+  let fallbackToQueue = !supabase || !isNavigatorOnline();
+
+  if (supabase && !fallbackToQueue) {
+    try {
+      const { data, error } = await supabase
+        .from("batches")
+        .insert({
+          shop_id: shopId,
+          product_id: input.product_id,
+          batch_no: localBatch.batch_no,
+          expiry_date: localBatch.expiry_date,
+          mrp: input.mrp,
+          purchase_rate: input.purchase_rate,
+          sale_rate: input.sale_rate,
+          qty_available_base: input.qty_available_base,
+          is_active: input.is_active,
+        })
+        .select("*")
+        .single();
+
+      if (!error && data) {
+        const saved = data as Batch;
+        await offlineDb.batches.put(saved);
+        return saved;
+      }
+      if (error) {
+        if (isNetworkErrorMessage(error.message) || !isNavigatorOnline()) {
+          fallbackToQueue = true;
+        } else {
+          throw new Error(error.message ?? "Failed to add batch");
+        }
+      } else {
+        throw new Error("Failed to add batch");
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      if (isNetworkErrorMessage(message) || !isNavigatorOnline()) {
+        fallbackToQueue = true;
+      } else {
+        throw err;
+      }
+    }
   }
 
-  const { data, error } = await supabase
-    .from("batches")
-    .insert({
-      shop_id: shopId,
-      product_id: input.product_id,
-      batch_no: input.batch_no.trim(),
-      expiry_date: input.expiry_date || null,
-      mrp: input.mrp,
-      purchase_rate: input.purchase_rate,
-      sale_rate: input.sale_rate,
-      qty_available_base: input.qty_available_base,
-      is_active: input.is_active,
-    })
-    .select("*")
-    .single();
-
-  if (error || !data) {
-    throw new Error(error?.message ?? "Failed to add batch");
+  if (fallbackToQueue) {
+    await offlineDb.batches.put(localBatch);
+    await syncEngine.enqueue(
+      "add_batch",
+      { shop_id: shopId, batch_id: batchId, data: input },
+      `add-batch-${batchId}-${crypto.randomUUID()}`
+    );
+    return localBatch;
   }
 
-  const saved = data as Batch;
-  await offlineDb.batches.put(saved);
-  return saved;
+  throw new Error("Failed to add batch");
 }
 
 export async function adjustBatchStock(

@@ -5,6 +5,21 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-23
+
+### Added
+- **Bill-Level Discount (Auto-Adjusting)**: POS bill discount by percent or flat amount; allocated proportionally across positive-net lines (last line absorbs rounding) in both the client GST engine and server `create_sale_invoice`, reflected in thermal/ESC-POS/PDF receipts, invoice detail, and WhatsApp share.
+- **Printable Loose-Item Barcode Labels**: Deterministic `VY<uuid8>` codes with pure-TS Code-39 SVG encoding (`src/lib/barcode/looseBarcode.ts`, `src/components/barcode/BarcodeLabel.tsx`) and printable label sheets from `/inventory`.
+- **Offline-First Parties & Inventory**: `upsert_product`, `add_batch`, and `create_party` queue operations with sync preservation of pending local rows and idempotent offline invoice submission.
+- **Manual Barcode Entry**: Scanner modal works without a camera and ignores hardware-wedge keystrokes typed inside text inputs.
+
+### Fixed
+- Rewrote `create_sale_invoice` (migration `0006`) with server-authoritative totals, bill-discount allocation, FEFO free-quantity stock splits, strict input bounds, and `amount_paid <= grand_total` validation.
+- Per-shop idempotency and case-insensitive per-shop barcode uniqueness; tightened onboarding bootstrap RLS with `can_bootstrap_shop` and added admin-only deliveries INSERT policy.
+- Hardened `submit_b2b_order` to reject malformed items and non-catalog/expired/out-of-stock batches.
+- Recovered sync queue rows stranded in `syncing` after a crash, surfaced failed-sync counts in `AppShell`, and restored local stock when discarding an offline invoice.
+- Fixed free-quantity labels on invoice detail and clamped quantity/discount/paid inputs in POS.
+
 ## [1.0.1] - 2026-12-05
 
 ### Fixed

@@ -27,6 +27,7 @@ export interface PdfInvoiceData {
   partyStateCode?: string | null;
   items: PdfInvoiceItem[];
   subtotal: string;
+  discountTotal?: string;
   cgstTotal: string;
   sgstTotal: string;
   igstTotal: string;
@@ -108,6 +109,12 @@ export async function downloadGstInvoicePdf(
   doc.setFontSize(9);
   doc.text(`Subtotal: Rs.${data.subtotal}`, 196, summaryY, { align: "right" });
   summaryY += 5;
+  if (data.discountTotal && Number(data.discountTotal) > 0) {
+    doc.text(`Discount: -Rs.${data.discountTotal}`, 196, summaryY, {
+      align: "right",
+    });
+    summaryY += 5;
+  }
   doc.text(
     `CGST: Rs.${data.cgstTotal}  |  SGST: Rs.${data.sgstTotal}  |  IGST: Rs.${data.igstTotal}`,
     196,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Decimal from "decimal.js";
 import {
@@ -35,10 +35,18 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { useBarcodeScanner } from "@/hooks/useBarcodeScanner";
 import {
+  baseUnitsToPackLoose,
   calculateInvoiceTotals,
+  formatBaseUnits,
   getIndianFYCode,
+  normalizePackLoose,
   toBaseUnits,
+  toSafeNonNegativeInt,
 } from "@/lib/math/gstEngine";
+import {
+  getLabelBarcodeValue,
+  resolveProductByBarcode,
+} from "@/lib/barcode/looseBarcode";
 import {
   buildWhatsAppReceiptUrl,
   submitSaleInvoice,
@@ -81,6 +89,36 @@ interface PendingOrderDraft {
   items: Array<{ product_id: string; qty_base: number }>;
 }
 
+type BillDiscountType = "percent" | "flat";
+
+function safeDecimal(value: string): Decimal {
+  if (value.trim() === "") return new Decimal(0);
+  try {
+    const parsed = new Decimal(value);
+    if (!parsed.isFinite() || parsed.isNegative()) return new Decimal(0);
+    return parsed;
+  } catch {
+    return new Decimal(0);
+  }
+}
+
+function parseRateInput(value: string): string {
+  return safeDecimal(value).toFixed(4);
+}
+
+function parseDiscountInput(value: string): string {
+  const parsed = safeDecimal(value);
+  return Decimal.min(parsed, 100).toFixed(2);
+}
+
+function parseBillDiscountInput(value: string, type: BillDiscountType): string {
+  const parsed = safeDecimal(value);
+  if (type === "percent") {
+    return Decimal.min(parsed, 100).toFixed(2);
+  }
+  return parsed.toFixed(2);
+}
+
 export default function BillingPage() {
   const router = useRouter();
   const { shop } = useAuth();
@@ -88,9 +126,24 @@ export default function BillingPage() {
   const [inventory, setInventory] = useState<InventoryProductSummary[]>([]);
   const [parties, setParties] = useState<Party[]>([]);
   const [search, setSearch] = useState("");
-  const [cart, setCart] = useState<CartLine[]>([]);
+  const [cart, setCartState] = useState<CartLine[]>([]);
+  const cartRef = useRef<CartLine[]>([]);
+  const setCart = useCallback(
+    (updater: CartLine[] | ((prev: CartLine[]) => CartLine[])) => {
+      const resolved =
+        typeof updater === "function"
+          ? (updater as (prev: CartLine[]) => CartLine[])(cartRef.current)
+          : updater;
+      cartRef.current = resolved;
+      setCartState(resolved);
+    },
+    []
+  );
   const [selectedPartyId, setSelectedPartyId] = useState("");
   const [paymentMode, setPaymentMode] = useState<PaymentMode>("cash");
+  const [billDiscountType, setBillDiscountType] =
+    useState<BillDiscountType>("percent");
+  const [billDiscountValue, setBillDiscountValue] = useState("");
   const [amountPaidInput, setAmountPaidInput] = useState("");
   const [splitCash, setSplitCash] = useState("0");
   const [splitUpi, setSplitUpi] = useState("0");
@@ -153,39 +206,84 @@ export default function BillingPage() {
       const firstBatch = validBatches[0];
       if (!firstBatch) return;
 
-      setCart((prev) => {
-        const existingIdx = prev.findIndex(
-          (l) => l.product.id === summary.product.id
-        );
-        if (existingIdx >= 0) {
-          return prev.map((line, idx) =>
-            idx === existingIdx
-              ? { ...line, loose: line.loose + (initialQtyBase ?? 1) }
-              : line
+      const conv = summary.product.conversion_factor;
+      // Default action (tap/scan) adds one selling unit: one pack when the
+      // product is packed, else one loose base unit. Drafts pass exact base qty.
+      const addBase =
+        initialQtyBase !== undefined
+          ? toSafeNonNegativeInt(initialQtyBase)
+          : conv > 1
+            ? conv
+            : 1;
+      if (addBase <= 0) return;
+
+      const prev = cartRef.current;
+      const existingIdx = prev.findIndex(
+        (l) => l.product.id === summary.product.id
+      );
+
+      if (existingIdx >= 0) {
+        const line = prev[existingIdx];
+        const batch =
+          line.validBatches.find((b) => b.id === line.batchId) ??
+          line.validBatches[0];
+        const stock = batch?.qty_available_base ?? 0;
+        const currentBase = toBaseUnits(line.packs, line.loose, conv);
+        if (stock <= currentBase) {
+          pushToast(
+            "error",
+            `Only ${stock} ${summary.product.loose_unit} of ${summary.product.name} available in the selected batch.`
+          );
+          return;
+        }
+        const desired = currentBase + addBase;
+        const nextBase = Math.min(stock, desired);
+        if (nextBase < desired) {
+          pushToast(
+            "info",
+            `Capped at available stock (${stock} ${summary.product.loose_unit}) for ${summary.product.name}.`
           );
         }
+        const normalized = baseUnitsToPackLoose(nextBase, conv);
+        setCart(
+          prev.map((l, idx) =>
+            idx === existingIdx ? { ...l, ...normalized } : l
+          )
+        );
+        return;
+      }
 
-        const conv = summary.product.conversion_factor;
-        const qty = initialQtyBase ?? 1;
-        const packs = conv > 1 ? Math.floor(qty / conv) : 0;
-        const loose = conv > 1 ? qty % conv : qty;
+      const stock = firstBatch.qty_available_base;
+      const takeBase = Math.min(stock, addBase);
+      if (takeBase <= 0) {
+        pushToast(
+          "error",
+          `No stock available in batch ${firstBatch.batch_no}.`
+        );
+        return;
+      }
+      if (takeBase < addBase) {
+        pushToast(
+          "info",
+          `Only ${stock} ${summary.product.loose_unit} available; added partial quantity.`
+        );
+      }
+      const normalized = baseUnitsToPackLoose(takeBase, conv);
 
-        return [
-          ...prev,
-          {
-            product: summary.product,
-            validBatches,
-            batchId: firstBatch.id,
-            packs,
-            loose,
-            freeBase: 0,
-            unitRateBase: String(firstBatch.sale_rate),
-            discountPercent: "0",
-          },
-        ];
-      });
+      setCart([
+        ...prev,
+        {
+          product: summary.product,
+          validBatches,
+          batchId: firstBatch.id,
+          ...normalized,
+          freeBase: 0,
+          unitRateBase: String(firstBatch.sale_rate),
+          discountPercent: "0",
+        },
+      ]);
     },
-    [pushToast]
+    [pushToast, setCart]
   );
 
   // Order-to-Bill Handoff via sessionStorage
@@ -216,15 +314,21 @@ export default function BillingPage() {
   }, [inventory, addProductToCart, pushToast]);
 
   const handleBarcodeScan = useCallback(
-    (code: string) => {
-      const match = inventory.find(
-        (i) => i.product.barcode === code || i.product.sku === code
+    (rawCode: string) => {
+      const code = rawCode.trim();
+      if (!code) return;
+      const found = resolveProductByBarcode(
+        inventory.map((i) => i.product),
+        code
       );
+      const match = found
+        ? inventory.find((i) => i.product.id === found.id)
+        : undefined;
       if (!match) {
         pushToast("error", `No product found for barcode "${code}".`);
         return;
       }
-      addProductToCart(match, 1);
+      addProductToCart(match);
       pushToast("success", `Added ${match.product.name} to cart.`);
     },
     [inventory, addProductToCart, pushToast]
@@ -235,49 +339,120 @@ export default function BillingPage() {
     onScan: handleBarcodeScan,
   });
 
+  const closeScanner = useCallback(() => setScannerOpen(false), []);
+
   const selectedParty = useMemo(
     () => parties.find((p) => p.id === selectedPartyId) ?? null,
     [parties, selectedPartyId]
+  );
+
+  const hasBillDiscount = useMemo(
+    () =>
+      billDiscountValue.trim() !== "" &&
+      Number(parseBillDiscountInput(billDiscountValue, billDiscountType)) > 0,
+    [billDiscountValue, billDiscountType]
+  );
+
+  const cartQtyBase = useCallback((line: CartLine) => {
+    const conv = Number.isInteger(line.product.conversion_factor)
+      ? line.product.conversion_factor
+      : 1;
+    return toBaseUnits(
+      toSafeNonNegativeInt(line.packs),
+      toSafeNonNegativeInt(line.loose),
+      conv
+    );
+  }, []);
+
+  const lineStockIssue = useCallback(
+    (line: CartLine): string | null => {
+      const qtyBase = cartQtyBase(line);
+      if (qtyBase <= 0) {
+        return `Enter a quantity of at least 1 for ${line.product.name}.`;
+      }
+      const batch =
+        line.validBatches.find((b) => b.id === line.batchId) ??
+        line.validBatches[0];
+      const stock = batch?.qty_available_base ?? 0;
+      const needed = qtyBase + toSafeNonNegativeInt(line.freeBase);
+      if (needed > stock) {
+        return `${line.product.name} exceeds batch stock (available ${stock} ${line.product.loose_unit}).`;
+      }
+      return null;
+    },
+    [cartQtyBase]
   );
 
   const totals = useMemo(() => {
     const shopState = shop?.state_code ?? "27";
     const partyState = selectedParty?.state_code ?? shopState;
     const lineInputs = cart.map((line) => ({
-      qtyBase: Math.max(
-        1,
-        toBaseUnits(line.packs, line.loose, line.product.conversion_factor)
-      ),
-      freeQtyBase: line.freeBase,
-      unitRateBase: line.unitRateBase || "0",
-      discountPercent: line.discountPercent || "0",
+      qtyBase: cartQtyBase(line),
+      freeQtyBase: toSafeNonNegativeInt(line.freeBase),
+      unitRateBase: parseRateInput(line.unitRateBase),
+      discountPercent: parseDiscountInput(line.discountPercent),
       gstRate: line.product.gst_rate,
       taxMode: line.product.tax_mode,
     }));
-    return calculateInvoiceTotals(lineInputs, shopState, partyState);
-  }, [cart, shop, selectedParty]);
+    const billDiscount = hasBillDiscount
+      ? {
+          type: billDiscountType,
+          value: parseBillDiscountInput(billDiscountValue, billDiscountType),
+        }
+      : null;
+    return calculateInvoiceTotals(
+      lineInputs,
+      shopState,
+      partyState,
+      billDiscount
+    );
+  }, [
+    cart,
+    shop,
+    selectedParty,
+    cartQtyBase,
+    hasBillDiscount,
+    billDiscountType,
+    billDiscountValue,
+  ]);
 
   const effectiveAmountPaid = useMemo(() => {
+    const grandTotal = safeDecimal(totals.grandTotal);
     if (paymentMode === "credit") return new Decimal(0);
     if (paymentMode === "split") {
-      return new Decimal(splitCash || 0)
-        .plus(splitUpi || 0)
-        .plus(splitCard || 0);
+      return Decimal.min(
+        grandTotal,
+        safeDecimal(splitCash).plus(safeDecimal(splitUpi)).plus(safeDecimal(splitCard))
+      );
     }
     if (amountPaidInput.trim() === "") {
-      return new Decimal(totals.grandTotal);
+      return grandTotal;
     }
-    return new Decimal(amountPaidInput || 0);
-  }, [paymentMode, amountPaidInput, splitCash, splitUpi, splitCard, totals.grandTotal]);
+    return Decimal.min(grandTotal, safeDecimal(amountPaidInput));
+  }, [
+    paymentMode,
+    amountPaidInput,
+    splitCash,
+    splitUpi,
+    splitCard,
+    totals.grandTotal,
+  ]);
 
   const splitMatchesTotal = useMemo(() => {
     if (paymentMode !== "split") return true;
-    const sum = new Decimal(splitCash || 0)
-      .plus(splitUpi || 0)
-      .plus(splitCard || 0)
-      .plus(splitCredit || 0);
+    const sum = safeDecimal(splitCash)
+      .plus(safeDecimal(splitUpi))
+      .plus(safeDecimal(splitCard))
+      .plus(safeDecimal(splitCredit));
     return sum.toFixed(2) === totals.grandTotal;
-  }, [paymentMode, splitCash, splitUpi, splitCard, splitCredit, totals.grandTotal]);
+  }, [
+    paymentMode,
+    splitCash,
+    splitUpi,
+    splitCard,
+    splitCredit,
+    totals.grandTotal,
+  ]);
 
   const creditLimitExceeded = useMemo(() => {
     if (!selectedParty || selectedParty.credit_limit <= 0) return false;
@@ -288,6 +463,15 @@ export default function BillingPage() {
       .gt(selectedParty.credit_limit);
   }, [selectedParty, totals.grandTotal, effectiveAmountPaid]);
 
+  const checkoutIssue = useMemo(() => {
+    if (cart.length === 0) return "Add at least one item to bill.";
+    for (const line of cart) {
+      const issue = lineStockIssue(line);
+      if (issue) return issue;
+    }
+    return null;
+  }, [cart, lineStockIssue]);
+
   const searchResults = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return inventory.slice(0, 8);
@@ -297,13 +481,73 @@ export default function BillingPage() {
           i.product.name.toLowerCase().includes(q) ||
           (i.product.barcode?.toLowerCase().includes(q) ?? false) ||
           (i.product.sku?.toLowerCase().includes(q) ?? false) ||
+          getLabelBarcodeValue(i.product).toLowerCase().includes(q) ||
           (i.product.salt_composition?.toLowerCase().includes(q) ?? false)
       )
       .slice(0, 12);
   }, [inventory, search]);
 
+  const updateLinePackLoose = useCallback(
+    (idx: number, field: "packs" | "loose", rawValue: string) => {
+      setCart((prev) =>
+        prev.map((line, i) => {
+          if (i !== idx) return line;
+          const conv = line.product.conversion_factor;
+          const normalized =
+            field === "packs"
+              ? normalizePackLoose(rawValue, line.loose, conv)
+              : normalizePackLoose(line.packs, rawValue, conv);
+          return { ...line, ...normalized };
+        })
+      );
+    },
+    [setCart]
+  );
+
+  const handleBatchChange = useCallback(
+    (idx: number, nextBatchId: string) => {
+      const line = cartRef.current[idx];
+      if (!line) return;
+      const nextBatch = line.validBatches.find((b) => b.id === nextBatchId);
+      const conv = line.product.conversion_factor;
+      const currentBase = cartQtyBase(line);
+      const stock = nextBatch?.qty_available_base ?? 0;
+      let packs = line.packs;
+      let loose = line.loose;
+      if (currentBase + toSafeNonNegativeInt(line.freeBase) > stock) {
+        const capped = baseUnitsToPackLoose(Math.min(currentBase, stock), conv);
+        packs = capped.packs;
+        loose = capped.loose;
+        pushToast(
+          "info",
+          `Quantity capped to ${stock} ${line.product.loose_unit} for batch ${nextBatch?.batch_no ?? ""}.`
+        );
+      }
+      setCart((prev) =>
+        prev.map((l, i) =>
+          i === idx
+            ? {
+                ...l,
+                batchId: nextBatchId,
+                packs,
+                loose,
+                unitRateBase: nextBatch
+                  ? String(nextBatch.sale_rate)
+                  : l.unitRateBase,
+              }
+            : l
+        )
+      );
+    },
+    [cartQtyBase, pushToast, setCart]
+  );
+
   const handleCheckout = async () => {
-    if (!shop || cart.length === 0) return;
+    if (!shop || submitting) return;
+    if (checkoutIssue) {
+      pushToast("error", checkoutIssue);
+      return;
+    }
     if (!splitMatchesTotal) {
       pushToast(
         "error",
@@ -332,16 +576,17 @@ export default function BillingPage() {
           p_payment_mode: paymentMode,
           p_amount_paid: Number(effectiveAmountPaid.toFixed(2)),
           p_round_off: Number(totals.roundOff),
+          p_bill_discount_type: hasBillDiscount ? billDiscountType : null,
+          p_bill_discount_value: hasBillDiscount
+            ? Number(parseBillDiscountInput(billDiscountValue, billDiscountType))
+            : 0,
           p_items: cart.map((line) => ({
             product_id: line.product.id,
             batch_id: line.batchId,
-            qty_base: Math.max(
-              1,
-              toBaseUnits(line.packs, line.loose, line.product.conversion_factor)
-            ),
-            free_qty_base: line.freeBase,
-            unit_rate_base: Number(line.unitRateBase || 0),
-            discount_percent: Number(line.discountPercent || 0),
+            qty_base: cartQtyBase(line),
+            free_qty_base: toSafeNonNegativeInt(line.freeBase),
+            unit_rate_base: Number(parseRateInput(line.unitRateBase)),
+            discount_percent: Number(parseDiscountInput(line.discountPercent)),
           })),
         },
         Number(totals.grandTotal),
@@ -370,6 +615,8 @@ export default function BillingPage() {
     setSplitUpi("0");
     setSplitCard("0");
     setSplitCredit("0");
+    setBillDiscountType("percent");
+    setBillDiscountValue("");
     setSourceOrderId(null);
     setIdempotencyKey(crypto.randomUUID());
     setOutcome(null);
@@ -408,7 +655,7 @@ export default function BillingPage() {
                   <button
                     key={item.product.id}
                     type="button"
-                    onClick={() => addProductToCart(item, 1)}
+                    onClick={() => addProductToCart(item)}
                     className="flex items-center justify-between rounded-xl border border-slate-200 p-2.5 text-left transition hover:border-indigo-500 dark:border-slate-800 dark:hover:border-indigo-500"
                   >
                     <div className="min-w-0">
@@ -490,24 +737,9 @@ export default function BillingPage() {
                             <Select
                               label="Batch (FEFO)"
                               value={line.batchId}
-                              onChange={(e) => {
-                                const nextBatch = line.validBatches.find(
-                                  (b) => b.id === e.target.value
-                                );
-                                setCart((prev) =>
-                                  prev.map((l, i) =>
-                                    i === idx
-                                      ? {
-                                          ...l,
-                                          batchId: e.target.value,
-                                          unitRateBase: nextBatch
-                                            ? String(nextBatch.sale_rate)
-                                            : l.unitRateBase,
-                                        }
-                                      : l
-                                  )
-                                );
-                              }}
+                              onChange={(e) =>
+                                handleBatchChange(idx, e.target.value)
+                              }
                               options={line.validBatches.map((b) => ({
                                 value: b.id,
                                 label: `${b.batch_no} (${b.expiry_date ?? "No Exp"}) • ${b.qty_available_base}`,
@@ -518,36 +750,20 @@ export default function BillingPage() {
                             label={line.product.pack_unit}
                             type="number"
                             min={0}
+                            step={1}
                             value={line.packs}
                             onChange={(e) =>
-                              setCart((prev) =>
-                                prev.map((l, i) =>
-                                  i === idx
-                                    ? {
-                                        ...l,
-                                        packs: Math.max(0, Number(e.target.value)),
-                                      }
-                                    : l
-                                )
-                              )
+                              updateLinePackLoose(idx, "packs", e.target.value)
                             }
                           />
                           <Input
                             label={line.product.loose_unit}
                             type="number"
                             min={0}
+                            step={1}
                             value={line.loose}
                             onChange={(e) =>
-                              setCart((prev) =>
-                                prev.map((l, i) =>
-                                  i === idx
-                                    ? {
-                                        ...l,
-                                        loose: Math.max(0, Number(e.target.value)),
-                                      }
-                                    : l
-                                )
-                              )
+                              updateLinePackLoose(idx, "loose", e.target.value)
                             }
                           />
                           <Input
@@ -583,6 +799,37 @@ export default function BillingPage() {
                               )
                             }
                           />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span>
+                            {cartQtyBase(line)}{" "}
+                            {line.product.loose_unit} @ ₹
+                            {parseRateInput(line.unitRateBase)} /{" "}
+                            {line.product.loose_unit}
+                          </span>
+                          <span className="flex flex-wrap items-center gap-2">
+                            {Number(calcLine?.discountAmount ?? 0) -
+                              Number(calcLine?.billDiscountAmount ?? 0) >
+                            0 ? (
+                              <span className="text-emerald-500">
+                                Item disc -₹
+                                {(
+                                  Number(calcLine?.discountAmount ?? 0) -
+                                  Number(calcLine?.billDiscountAmount ?? 0)
+                                ).toFixed(2)}
+                              </span>
+                            ) : null}
+                            {Number(calcLine?.billDiscountAmount ?? 0) > 0 ? (
+                              <span className="text-emerald-500">
+                                Bill disc share -₹{calcLine?.billDiscountAmount}
+                              </span>
+                            ) : null}
+                            {lineStockIssue(line) ? (
+                              <span className="text-rose-400">
+                                {lineStockIssue(line)}
+                              </span>
+                            ) : null}
+                          </span>
                         </div>
                       </div>
                     );
@@ -684,6 +931,44 @@ export default function BillingPage() {
                   />
                 ) : null}
 
+                <div className="grid grid-cols-2 gap-2">
+                  <Select
+                    id="bill-discount-type"
+                    label="Bill Discount"
+                    value={billDiscountType}
+                    onChange={(e) =>
+                      setBillDiscountType(e.target.value as BillDiscountType)
+                    }
+                    options={[
+                      { value: "percent", label: "Percent %" },
+                      { value: "flat", label: "Flat ₹" },
+                    ]}
+                  />
+                  <Input
+                    id="bill-discount-value"
+                    label={
+                      billDiscountType === "percent"
+                        ? "Bill Disc %"
+                        : "Bill Disc ₹"
+                    }
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={billDiscountType === "percent" ? 100 : undefined}
+                    placeholder="0"
+                    value={billDiscountValue}
+                    onChange={(e) => setBillDiscountValue(e.target.value)}
+                  />
+                </div>
+                {Number(totals.billDiscountTotal) > 0 ? (
+                  <p className="text-[11px] text-emerald-500">
+                    Bill discount auto-applied: -₹{totals.billDiscountTotal}
+                    {billDiscountType === "percent"
+                      ? ` (${parseBillDiscountInput(billDiscountValue, billDiscountType)}% of line-discounted total)`
+                      : ""}
+                  </p>
+                ) : null}
+
                 <dl className="space-y-1.5 border-t border-slate-200 pt-3 text-xs dark:border-slate-800">
                   <div className="flex justify-between">
                     <dt className="text-slate-500">Taxable Subtotal</dt>
@@ -693,6 +978,12 @@ export default function BillingPage() {
                     <dt className="text-slate-500">Discount</dt>
                     <dd>-₹{totals.discountTotal}</dd>
                   </div>
+                  {Number(totals.billDiscountTotal) > 0 ? (
+                    <div className="flex justify-between">
+                      <dt className="text-slate-500">incl. Bill Discount</dt>
+                      <dd>-₹{totals.billDiscountTotal}</dd>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between">
                     <dt className="text-slate-500">CGST + SGST</dt>
                     <dd>
@@ -713,12 +1004,22 @@ export default function BillingPage() {
                   </div>
                 </dl>
 
+                {checkoutIssue && cart.length > 0 ? (
+                  <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                    {checkoutIssue}
+                  </p>
+                ) : null}
+
                 <Button
                   type="button"
                   size="lg"
                   className="w-full"
                   loading={submitting}
-                  disabled={cart.length === 0 || !splitMatchesTotal}
+                  disabled={
+                    cart.length === 0 ||
+                    !splitMatchesTotal ||
+                    Boolean(checkoutIssue)
+                  }
                   onClick={() => void handleCheckout()}
                 >
                   Complete Bill • ₹{totals.grandTotal}
@@ -787,10 +1088,16 @@ export default function BillingPage() {
                         partyName: selectedParty?.name ?? "Walk-in Cash",
                         items: cart.map((l, idx) => ({
                           name: l.product.name,
-                          qtyLabel: `${toBaseUnits(l.packs, l.loose, l.product.conversion_factor)} ${l.product.loose_unit}`,
+                          qtyLabel: formatBaseUnits(
+                            cartQtyBase(l),
+                            l.product.conversion_factor,
+                            l.product.pack_unit,
+                            l.product.loose_unit
+                          ),
                           amount: totals.lines[idx]?.lineTotal ?? "0.00",
                         })),
                         subtotal: totals.subtotal,
+                        discountTotal: totals.discountTotal,
                         cgstTotal: totals.cgstTotal,
                         sgstTotal: totals.sgstTotal,
                         igstTotal: totals.igstTotal,
@@ -842,13 +1149,19 @@ export default function BillingPage() {
                       items: cart.map((l, idx) => ({
                         name: l.product.name,
                         hsn: l.product.hsn_code ?? "—",
-                        qtyLabel: `${toBaseUnits(l.packs, l.loose, l.product.conversion_factor)} ${l.product.loose_unit}`,
+                        qtyLabel: formatBaseUnits(
+                            cartQtyBase(l),
+                            l.product.conversion_factor,
+                            l.product.pack_unit,
+                            l.product.loose_unit
+                          ),
                         rate: l.unitRateBase,
                         taxableValue: totals.lines[idx]?.taxableValue ?? "0.00",
                         gstAmount: totals.lines[idx]?.taxTotal ?? "0.00",
                         lineTotal: totals.lines[idx]?.lineTotal ?? "0.00",
                       })),
                       subtotal: totals.subtotal,
+                      discountTotal: totals.discountTotal,
                       cgstTotal: totals.cgstTotal,
                       sgstTotal: totals.sgstTotal,
                       igstTotal: totals.igstTotal,
@@ -868,7 +1181,12 @@ export default function BillingPage() {
                       selectedParty?.phone,
                       shop?.name ?? "VyaparAI Shop",
                       outcome.invoiceNo,
-                      outcome.grandTotal
+                      outcome.grandTotal,
+                      {
+                        itemCount: cart.length,
+                        invoiceDate: new Date().toISOString().slice(0, 10),
+                        upiId: shop?.upi_id ?? null,
+                      }
                     );
                     window.open(url, "_blank", "noopener,noreferrer");
                   }}
@@ -908,10 +1226,16 @@ export default function BillingPage() {
             partyName={selectedParty?.name ?? "Walk-in Cash"}
             items={cart.map((l, idx) => ({
               name: l.product.name,
-              qtyLabel: `${toBaseUnits(l.packs, l.loose, l.product.conversion_factor)} ${l.product.loose_unit}`,
+              qtyLabel: formatBaseUnits(
+                            cartQtyBase(l),
+                            l.product.conversion_factor,
+                            l.product.pack_unit,
+                            l.product.loose_unit
+                          ),
               amount: totals.lines[idx]?.lineTotal ?? "0.00",
             }))}
             subtotal={totals.subtotal}
+            discountTotal={totals.discountTotal}
             cgstTotal={totals.cgstTotal}
             sgstTotal={totals.sgstTotal}
             igstTotal={totals.igstTotal}
@@ -922,7 +1246,7 @@ export default function BillingPage() {
 
         <BarcodeScannerModal
           open={scannerOpen}
-          onClose={() => setScannerOpen(false)}
+          onClose={closeScanner}
           onDetected={handleBarcodeScan}
           title="Scan Item for POS"
         />

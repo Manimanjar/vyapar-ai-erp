@@ -169,10 +169,11 @@ function InvoiceDetailContent() {
                   partyName: invoice.party_name_snapshot,
                   items: items.map((it) => ({
                     name: it.product_name_snapshot,
-                    qtyLabel: `${it.qty_base}`,
+                    qtyLabel: `${it.qty_base}${it.free_qty_base > 0 ? ` + ${it.free_qty_base} Free` : ""}`,
                     amount: Number(it.line_total).toFixed(2),
                   })),
                   subtotal: Number(invoice.subtotal).toFixed(2),
+                  discountTotal: Number(invoice.discount_total).toFixed(2),
                   cgstTotal: Number(invoice.cgst_total).toFixed(2),
                   sgstTotal: Number(invoice.sgst_total).toFixed(2),
                   igstTotal: Number(invoice.igst_total).toFixed(2),
@@ -238,7 +239,7 @@ function InvoiceDetailContent() {
                 items: items.map((it) => ({
                   name: it.product_name_snapshot,
                   hsn: it.hsn_snapshot ?? "—",
-                  qtyLabel: `${it.qty_base}`,
+                  qtyLabel: `${it.qty_base}${it.free_qty_base > 0 ? ` + ${it.free_qty_base} Free` : ""}`,
                   rate: Number(it.unit_rate_base).toFixed(2),
                   taxableValue: Number(it.taxable_value).toFixed(2),
                   gstAmount: (
@@ -249,6 +250,7 @@ function InvoiceDetailContent() {
                   lineTotal: Number(it.line_total).toFixed(2),
                 })),
                 subtotal: Number(invoice.subtotal).toFixed(2),
+                discountTotal: Number(invoice.discount_total).toFixed(2),
                 cgstTotal: Number(invoice.cgst_total).toFixed(2),
                 sgstTotal: Number(invoice.sgst_total).toFixed(2),
                 igstTotal: Number(invoice.igst_total).toFixed(2),
@@ -269,7 +271,12 @@ function InvoiceDetailContent() {
                 null,
                 shopSnap?.name ?? shop?.name ?? "VyaparAI ERP",
                 invoice.invoice_no,
-                invoice.grand_total
+                invoice.grand_total,
+                {
+                  itemCount: items.length,
+                  invoiceDate: invoice.invoice_date,
+                  upiId: shopSnap?.upi_id ?? shop?.upi_id ?? null,
+                }
               );
               window.open(url, "_blank", "noopener,noreferrer");
             }}
@@ -371,8 +378,14 @@ function InvoiceDetailContent() {
         </div>
 
         <dl className="mt-4 ml-auto max-w-xs space-y-1 text-xs">
+          {Number(invoice.discount_total) > 0 ? (
+            <div className="flex justify-between">
+              <dt className="text-slate-400">Discount</dt>
+              <dd>-₹{Number(invoice.discount_total).toFixed(2)}</dd>
+            </div>
+          ) : null}
           <div className="flex justify-between">
-            <dt className="text-slate-400">Subtotal</dt>
+            <dt className="text-slate-400">Subtotal (Taxable)</dt>
             <dd>₹{Number(invoice.subtotal).toFixed(2)}</dd>
           </div>
           <div className="flex justify-between">
@@ -454,10 +467,11 @@ function InvoiceDetailContent() {
         partyName={invoice.party_name_snapshot}
         items={items.map((it) => ({
           name: it.product_name_snapshot,
-          qtyLabel: `${it.qty_base}`,
+          qtyLabel: `${it.qty_base}${it.free_qty_base > 0 ? ` + ${it.free_qty_base} Free` : ""}`,
           amount: Number(it.line_total).toFixed(2),
         }))}
         subtotal={Number(invoice.subtotal).toFixed(2)}
+        discountTotal={Number(invoice.discount_total).toFixed(2)}
         cgstTotal={Number(invoice.cgst_total).toFixed(2)}
         sgstTotal={Number(invoice.sgst_total).toFixed(2)}
         igstTotal={Number(invoice.igst_total).toFixed(2)}

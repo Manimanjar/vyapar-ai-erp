@@ -160,6 +160,7 @@ export interface InvoiceItem {
   free_qty_base: number;
   unit_rate_base: number;
   discount_percent: number;
+  bill_discount_amount?: number;
   gst_rate: number;
   taxable_value: number;
   cgst: number;
@@ -283,6 +284,8 @@ export interface CreateSaleInvoiceParams {
   p_payment_mode: PaymentMode;
   p_amount_paid: number;
   p_round_off: number;
+  p_bill_discount_type?: "percent" | "flat" | null;
+  p_bill_discount_value?: number;
   p_items: CreateSaleInvoiceItemInput[];
 }
 
