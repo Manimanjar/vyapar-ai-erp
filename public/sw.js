@@ -3,7 +3,7 @@
 // git push produces a fresh shell; navigations, RSC payloads and JSON use
 // network-first with offline fallback.
 
-const FALLBACK_VERSION = "v1.1.1";
+const FALLBACK_VERSION = "v1.1.2";
 const PRECACHE_ROUTES = [
   "/",
   "/login/",

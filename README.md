@@ -2,7 +2,7 @@
 
 [![Engineered by Mani PP](https://img.shields.io/badge/Engineered%20by-Mani%20PP-4f46e5?style=flat-square)](https://github.com/Manimanjar/vyapar-ai-erp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald?style=flat-square)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.1.1-slate?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.1.2-slate?style=flat-square)](CHANGELOG.md)
 
 **Offline-First GST Billing, Inventory & Business OS** — built on Next.js 15 static export, Dexie.js IndexedDB, `decimal.js`, Supabase PostgreSQL, and Capacitor Android.
 
@@ -46,7 +46,7 @@
 ## Zero-Cost Deployment Guide
 
 ### 1. Supabase Setup
-1. Create a free Supabase project and run migrations `0001` through `0007` in order from `supabase/migrations/`:
+1. Create a free Supabase project and run migrations `0001` through `0008` in order from `supabase/migrations/`:
    - `0001_core_schema.sql`
    - `0002_rls_and_rpcs.sql`
    - `0003_security_and_settings.sql`
@@ -54,6 +54,7 @@
    - `0005_onboarding_rpc.sql`
    - `0006_audit_hardening_and_bill_discount.sql`
    - `0007_purchase_bill_hardening.sql` (purchase bill discount/total verification + hardened B2B order stock checks)
+   - `0008_idempotency_rls_delivery_and_purchase_upgrades.sql` (idempotent RPCs, delivery ledger completion, unique active deliveries, POD path policies, RLS hardening)
 2. Deploy Edge Functions (`manage-ai-config`, `scan-bill`) and set Edge Secret:
    - `APP_ENCRYPTION_KEY`: strong random 32+ char secret for AES-GCM BYOK encryption.
    - Optional fallback secrets: `DEFAULT_AI_VISION_API_KEY`, `DEFAULT_AI_VISION_BASE_URL`, `DEFAULT_AI_VISION_MODEL`.

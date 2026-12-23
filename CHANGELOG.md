@@ -5,6 +5,12 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-23
+
+### Changed
+- **Release Version**: Bumped app version to `1.1.2` across `package.json`, `package-lock.json`, `src/config/brand.ts`, `next.config.ts`, `public/sw.js`, and `README.md` after completing all Round 4–5 fixes and live PostgreSQL verification.
+- **Docs**: README migration instructions now include `0008_idempotency_rls_delivery_and_purchase_upgrades.sql`; `version.json` buildId uses the new release commit so installed clients receive the in-app update prompt.
+
 ## [1.1.1] - 2026-12-23
 
 ### Added

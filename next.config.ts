@@ -18,7 +18,7 @@ function readVersionFile(): VersionFile {
 
 const versionFile = readVersionFile();
 const appVersion =
-  process.env.NEXT_PUBLIC_APP_VERSION || versionFile.version || "1.1.1";
+  process.env.NEXT_PUBLIC_APP_VERSION || versionFile.version || "1.1.2";
 const buildId =
   process.env.NEXT_PUBLIC_BUILD_ID ||
   versionFile.buildId ||
