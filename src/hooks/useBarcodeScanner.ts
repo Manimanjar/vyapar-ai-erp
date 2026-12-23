@@ -30,7 +30,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export function useBarcodeScanner({
   enabled = true,
   minLength = 4,
-  maxInterKeyMs = 50,
+  maxInterKeyMs = 120,
   onScan,
 }: UseBarcodeScannerOptions): void {
   const bufferRef = useRef("");

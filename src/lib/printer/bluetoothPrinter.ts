@@ -15,6 +15,22 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function printEscPosOverBluetooth(
   payload: Uint8Array
 ): Promise<void> {
@@ -31,7 +47,11 @@ export async function printEscPosOverBluetooth(
     throw new Error("Selected Bluetooth device does not support GATT.");
   }
 
-  const server = await device.gatt.connect();
+  const server = await withTimeout(
+    device.gatt.connect(),
+    12_000,
+    "Bluetooth connection"
+  );
   try {
     let targetChar: {
       writeValue: (v: BufferSource) => Promise<void>;
@@ -41,8 +61,16 @@ export async function printEscPosOverBluetooth(
 
     for (const uuid of PRINTER_SERVICE_UUIDS) {
       try {
-        const service = await server.getPrimaryService(uuid);
-        const chars = await service.getCharacteristics();
+        const service = await withTimeout(
+          server.getPrimaryService(uuid),
+          8_000,
+          "Bluetooth service lookup"
+        );
+        const chars = await withTimeout(
+          service.getCharacteristics(),
+          8_000,
+          "Bluetooth characteristic lookup"
+        );
         const writable = chars.find(
           (c) => c.properties.write || c.properties.writeWithoutResponse
         );
@@ -62,13 +90,43 @@ export async function printEscPosOverBluetooth(
     const CHUNK_SIZE = 20;
     for (let offset = 0; offset < payload.length; offset += CHUNK_SIZE) {
       const chunk = payload.slice(offset, offset + CHUNK_SIZE);
-      if (
+      const canWriteNoResp = Boolean(
         targetChar.properties.writeWithoutResponse &&
-        targetChar.writeValueWithoutResponse
-      ) {
-        await targetChar.writeValueWithoutResponse(chunk);
-      } else {
-        await targetChar.writeValue(chunk);
+          targetChar.writeValueWithoutResponse
+      );
+      const canWrite = Boolean(
+        targetChar.properties.write && targetChar.writeValue
+      );
+      let written = false;
+      let lastError: unknown = null;
+      if (canWriteNoResp && targetChar.writeValueWithoutResponse) {
+        try {
+          await withTimeout(
+            targetChar.writeValueWithoutResponse(chunk),
+            6_000,
+            "Bluetooth write"
+          );
+          written = true;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      if (!written && canWrite && targetChar.writeValue) {
+        try {
+          await withTimeout(
+            targetChar.writeValue(chunk),
+            6_000,
+            "Bluetooth write"
+          );
+          written = true;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      if (!written) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error("Bluetooth write failed");
       }
       await sleep(20);
     }

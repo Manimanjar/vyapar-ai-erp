@@ -21,6 +21,12 @@ describe("update version check", () => {
     ).toBe(true);
   });
 
+  it("never prompts for an older cached remote build", () => {
+    expect(
+      isUpdateAvailable(LOCAL, { version: "1.0.9", buildId: "1.0.9-zzz" })
+    ).toBe(false);
+  });
+
   it("prompts when the semantic version changes", () => {
     expect(
       isUpdateAvailable(LOCAL, { version: "1.2.0", buildId: "1.1.0-abc123" })

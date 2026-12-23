@@ -68,6 +68,9 @@ export function BarcodeLabelSheet({
   copies,
 }: BarcodeLabelSheetProps) {
   const safeCopies = Math.min(48, Math.max(1, Math.floor(copies || 1)));
+  // Show exactly what the Code-39 bars encode so scanning the label always
+  // yields the printed code.
+  const encodedCode = encodeCode39(code).value;
   return (
     <div className="label-sheet-print grid grid-cols-2 gap-2 bg-white p-3 text-black sm:grid-cols-3 print:grid-cols-2">
       {Array.from({ length: safeCopies }).map((_, idx) => (
@@ -79,7 +82,7 @@ export function BarcodeLabelSheet({
             {productName}
           </p>
           <BarcodeSvg value={code} className="h-11 w-full" />
-          <p className="font-mono text-[10px] tracking-[0.12em]">{code}</p>
+          <p className="font-mono text-[10px] tracking-[0.12em]">{encodedCode}</p>
           <div className="flex w-full items-center justify-between text-[8px] leading-none">
             <span>{unitLabel ?? ""}</span>
             <span>{priceLabel ?? ""}</span>

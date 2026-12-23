@@ -21,6 +21,7 @@ export interface ThermalReceiptProps {
   igstTotal: string;
   roundOff: string;
   grandTotal: string;
+  amountPaid?: number;
 }
 
 export function ThermalReceipt({
@@ -41,22 +42,38 @@ export function ThermalReceipt({
   igstTotal,
   roundOff,
   grandTotal,
+  amountPaid = 0,
 }: ThermalReceiptProps) {
   const [qrUrl, setQrUrl] = useState<string>("");
+  const outstanding = Math.max(
+    0,
+    Math.round((Number(grandTotal) - Number(amountPaid || 0)) * 100) / 100
+  );
+  const amountDue = Number.isFinite(outstanding) ? outstanding.toFixed(2) : "0.00";
 
   useEffect(() => {
-    if (!shopUpiId) {
+    if (!shopUpiId || Number(amountDue) <= 0) {
       setQrUrl("");
       return;
     }
+    let cancelled = false;
     const uri = buildUpiUri({
       upiId: shopUpiId,
       shopName,
-      amount: grandTotal,
+      amount: amountDue,
       invoiceNo,
     });
-    void generateUpiQrDataUrl(uri).then(setQrUrl);
-  }, [shopUpiId, shopName, grandTotal, invoiceNo]);
+    generateUpiQrDataUrl(uri)
+      .then((url) => {
+        if (!cancelled) setQrUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrUrl("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shopUpiId, shopName, amountDue, invoiceNo]);
 
   return (
     <div
@@ -92,13 +109,13 @@ export function ThermalReceipt({
 
       <div className="space-y-0.5 border-b border-dashed border-black py-1.5">
         <div className="flex justify-between">
-          <span>Subtotal</span>
+          <span>Taxable Subtotal</span>
           <span>Rs.{subtotal}</span>
         </div>
         {discountTotal && Number(discountTotal) > 0 ? (
           <div className="flex justify-between">
-            <span>Discount</span>
-            <span>-Rs.{discountTotal}</span>
+            <span>Discount (incl.)</span>
+            <span>Rs.{discountTotal}</span>
           </div>
         ) : null}
         {Number(cgstTotal) > 0 || Number(sgstTotal) > 0 ? (
@@ -129,6 +146,18 @@ export function ThermalReceipt({
           <span>GRAND TOTAL</span>
           <span>Rs.{grandTotal}</span>
         </div>
+        {Number(amountPaid) > 0 ? (
+          <>
+            <div className="flex justify-between">
+              <span>Paid</span>
+              <span>Rs.{Number(amountPaid).toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Balance Due</span>
+              <span>Rs.{amountDue}</span>
+            </div>
+          </>
+        ) : null}
       </div>
 
       {qrUrl ? (

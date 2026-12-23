@@ -113,7 +113,7 @@ export default function InvoicesHistoryPage() {
   }, [invoices, query, statusFilter, dateFrom, dateTo]);
 
   return (
-    <RoleGuard allowedRoles={["owner", "admin", "cashier"]}>
+    <RoleGuard allowedRoles={["owner", "admin", "cashier", "salesman"]}>
       <AppShell>
         <div className="mx-auto max-w-6xl space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -158,6 +158,10 @@ export default function InvoicesHistoryPage() {
                   { value: "all", label: "All Statuses" },
                   { value: "posted", label: "Posted" },
                   { value: "voided", label: "Voided" },
+                  { value: "pending", label: "Pending Sync" },
+                  { value: "syncing", label: "Syncing" },
+                  { value: "conflict", label: "Conflict" },
+                  { value: "failed", label: "Failed" },
                 ]}
               />
               <div className="grid grid-cols-2 gap-2">
@@ -228,7 +232,15 @@ export default function InvoicesHistoryPage() {
                   key: "status",
                   header: "Status",
                   render: (inv) => (
-                    <Badge tone={inv.status === "posted" ? "emerald" : "rose"}>
+                    <Badge
+                      tone={
+                        inv.status === "posted"
+                          ? "emerald"
+                          : inv.status === "voided"
+                            ? "rose"
+                            : "amber"
+                      }
+                    >
                       {inv.status.toUpperCase()}
                     </Badge>
                   ),
@@ -238,7 +250,9 @@ export default function InvoicesHistoryPage() {
                   header: "Delivery",
                   align: "right",
                   render: (inv) =>
-                    isOwnerOrAdmin && inv.status === "posted" ? (
+                    isOwnerOrAdmin &&
+                    inv.status === "posted" &&
+                    !inv.id.startsWith("draft-") ? (
                       <Button
                         type="button"
                         size="sm"

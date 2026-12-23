@@ -131,7 +131,6 @@ export default function ReportsPage() {
         products,
         batches,
         invoices,
-        invoiceItems,
         creditNotes,
         ledgerEntries,
         salesOrders,
@@ -141,14 +140,32 @@ export default function ReportsPage() {
         fetchAllFrom<unknown>(supabase, "parties", shop.id),
         fetchAllFrom<unknown>(supabase, "products", shop.id),
         fetchAllFrom<unknown>(supabase, "batches", shop.id),
-        fetchAllFrom<unknown>(supabase, "invoices", shop.id),
-        fetchAllFrom<unknown>(supabase, "invoice_items", shop.id),
+        fetchAllFrom<Invoice>(supabase, "invoices", shop.id),
         fetchAllFrom<unknown>(supabase, "credit_notes", shop.id),
         fetchAllFrom<unknown>(supabase, "ledger_entries", shop.id),
         fetchAllFrom<unknown>(supabase, "sales_orders", shop.id),
         fetchAllFrom<unknown>(supabase, "deliveries", shop.id),
         fetchAllFrom<unknown>(supabase, "shop_sequences", shop.id, "fy_code"),
       ]);
+
+      // invoice_items has no shop_id column; scope rows through the shop's
+      // invoice ids in chunks so RLS and pagination both behave correctly.
+      const invoiceItems: InvoiceItem[] = [];
+      for (const idChunk of chunkArray(
+        invoices.map((inv) => inv.id),
+        100
+      )) {
+        if (idChunk.length === 0) continue;
+        const rows = await fetchAllRows<InvoiceItem>(
+          () =>
+            supabase
+              .from("invoice_items")
+              .select("*")
+              .in("invoice_id", idChunk)
+              .order("id", { ascending: true }) as unknown as RangeQuery<InvoiceItem>
+        );
+        invoiceItems.push(...rows);
+      }
 
       const backup = {
         exportedAt: new Date().toISOString(),

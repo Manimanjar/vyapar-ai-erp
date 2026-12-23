@@ -2,7 +2,7 @@
 
 [![Engineered by Mani PP](https://img.shields.io/badge/Engineered%20by-Mani%20PP-4f46e5?style=flat-square)](https://github.com/Manimanjar/vyapar-ai-erp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald?style=flat-square)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.1.0-slate?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.1.1-slate?style=flat-square)](CHANGELOG.md)
 
 **Offline-First GST Billing, Inventory & Business OS** — built on Next.js 15 static export, Dexie.js IndexedDB, `decimal.js`, Supabase PostgreSQL, and Capacitor Android.
 
@@ -38,7 +38,7 @@
 - **ACID PostgreSQL & Immutability**: `0003_security_and_settings.sql` freezes `shop_snapshot` on every posted invoice and blocks `UPDATE`/`DELETE` on `ledger_entries`, `audit_logs`, `credit_notes`, and `invoice_items`.
 - **Anti-Privilege Escalation**: Only an active `owner` can assign or modify `owner`/`admin` roles.
 - **BYOK AI Vault**: Custom API keys are `AES-GCM` encrypted in `shop_ai_settings` (service-role only) with strict `https://` SSRF validation.
-- **In-App Update Prompt (v1.1.0+)**: Every build writes a fresh `version.json` (`version`, `commit`, `buildId`, `builtAt`) into the exported site. Open clients check it on launch, focus, reconnect, and every 5 minutes; when a new build is detected a modal offers **Update Now** (unregisters the service worker, clears caches, and hard-reloads). **Later** dismisses only for that build/session.
+- **In-App Update Prompt (v1.1.1+)**: Every build writes a fresh `version.json` (`version`, `commit`, `buildId`, `builtAt`) into the exported site. Open clients check it on launch, focus, reconnect, and every 5 minutes; when a new build is detected a modal offers **Update Now** (unregisters the service worker, clears caches, and hard-reloads). **Later** dismisses only for that build/session.
 - **Device Privacy**: Optional 4-digit PIN Lock stored as a salted PBKDF2-SHA256 hash (legacy SHA-256 hashes transparently upgrade on next unlock), idle auto-lock, and a 30-second cooldown after 5 wrong attempts. Logout performs a full `Dexie.delete()` + `localStorage` wipe.
 
 ---

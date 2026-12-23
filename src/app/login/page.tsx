@@ -7,10 +7,18 @@ import { Button, Card, Input, Tabs } from "@/components/ui";
 import { APP_NAME, APP_TAGLINE, DEVELOPER_NAME } from "@/config/brand";
 import { useAuth } from "@/context/AuthContext";
 import { getSupabaseClient } from "@/lib/supabase/client";
+import { getRoleLandingPath } from "@/config/navigation";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { user, roleAssignment, isConfigured, refreshContext } = useAuth();
+  const {
+    user,
+    roleAssignment,
+    isLoading: authLoading,
+    contextError,
+    isConfigured,
+    refreshContext,
+  } = useAuth();
 
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
@@ -20,13 +28,13 @@ export default function LoginPage() {
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    if (!user) return;
+    if (authLoading || !user) return;
     if (roleAssignment) {
-      router.replace("/settings/");
-    } else {
+      router.replace(getRoleLandingPath(roleAssignment.role));
+    } else if (!contextError) {
       router.replace("/onboarding/");
     }
-  }, [user, roleAssignment, router]);
+  }, [authLoading, user, roleAssignment, contextError, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,18 +126,22 @@ export default function LoginPage() {
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <Input
+                name="email"
                 label="Email Address"
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="owner@shop.in"
               />
               <Input
+                name="password"
                 label="Password"
                 type="password"
                 required
-                minLength={6}
+                minLength={mode === "signup" ? 6 : undefined}
+                autoComplete={mode === "signup" ? "new-password" : "current-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"

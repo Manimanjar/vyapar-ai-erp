@@ -3,7 +3,9 @@ import type {
   Batch,
   CommitPurchaseBillParams,
   CreateSaleInvoiceParams,
+  CreditNote,
   Invoice,
+  InvoiceItem,
   Party,
   Product,
   RecordPartyPaymentParams,
@@ -33,6 +35,8 @@ export interface AddBatchPayload {
   shop_id: string;
   batch_id: string;
   data: BatchInput;
+  /** Increment mode is used when the batch already exists server-side. */
+  mode?: "insert" | "merge";
 }
 
 export interface CreatePartyPayload {
@@ -48,11 +52,16 @@ export interface CreatePartyPayload {
   opening_balance: number;
 }
 
+export interface SalesOrderQueuePayload extends SalesOrderInput {
+  /** Client-generated UUID so retries reconcile the same row. */
+  order_id?: string;
+}
+
 export type SyncPayload =
   | CreateSaleInvoiceParams
   | RecordPartyPaymentParams
   | CommitPurchaseBillParams
-  | SalesOrderInput
+  | SalesOrderQueuePayload
   | UpsertProductPayload
   | AddBatchPayload
   | CreatePartyPayload;
@@ -68,6 +77,9 @@ export interface SyncQueueItem {
   errorMessage: string | null;
   retryCount: number;
   createdAt: number;
+  /** Cross-tab processing lease; prevents another tab resetting in-flight work. */
+  leaseOwner?: string | null;
+  leaseUntil?: number | null;
 }
 
 export class VyaparOfflineDB extends Dexie {
@@ -75,6 +87,8 @@ export class VyaparOfflineDB extends Dexie {
   batches!: EntityTable<Batch, "id">;
   parties!: EntityTable<Party, "id">;
   recentInvoices!: EntityTable<Invoice, "id">;
+  invoiceItems!: EntityTable<InvoiceItem, "id">;
+  creditNotes!: EntityTable<CreditNote, "id">;
   syncQueue!: EntityTable<SyncQueueItem, "id">;
 
   constructor(dbName = "vyapar_ai_erp_offline") {
@@ -86,6 +100,34 @@ export class VyaparOfflineDB extends Dexie {
       recentInvoices: "id, shop_id, invoice_no, idempotency_key, invoice_date",
       syncQueue: "++id, idempotencyKey, status, operationType, createdAt",
     });
+    this.version(2)
+      .stores({
+        products: "id, shop_id, name, sku, barcode",
+        batches: "id, shop_id, product_id, batch_no, expiry_date",
+        parties: "id, shop_id, type, name, phone",
+        recentInvoices: "id, shop_id, invoice_no, idempotency_key, invoice_date",
+        invoiceItems: "id, invoice_id, product_id",
+        creditNotes: "id, original_invoice_id, shop_id",
+        syncQueue:
+          "++id, &idempotencyKey, status, operationType, createdAt, leaseUntil",
+      })
+      .upgrade(async (tx) => {
+        // De-duplicate legacy queue rows before the unique index is applied.
+        const table = tx.table("syncQueue");
+        const all = (await table.toArray()) as SyncQueueItem[];
+        const seen = new Set<string>();
+        const duplicates: number[] = [];
+        for (const item of all) {
+          if (seen.has(item.idempotencyKey) && item.id !== undefined) {
+            duplicates.push(item.id);
+          } else {
+            seen.add(item.idempotencyKey);
+          }
+        }
+        if (duplicates.length > 0) {
+          await table.bulkDelete(duplicates);
+        }
+      });
   }
 }
 

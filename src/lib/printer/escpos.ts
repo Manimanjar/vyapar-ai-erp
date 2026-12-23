@@ -24,10 +24,31 @@ export interface EscPosReceiptData {
   showBrandFooter: boolean;
 }
 
+const ASCII_FALLBACK_MAP: Record<string, string> = {
+  "\u20b9": "Rs.",
+  "\u2022": "-",
+  "\u2013": "-",
+  "\u2014": "-",
+  "\u2018": "'",
+  "\u2019": "'",
+  "\u201c": '"',
+  "\u201d": '"',
+  "\u2026": "...",
+};
+
+export function toPrinterAscii(text: string): string {
+  let normalized = text;
+  for (const [char, replacement] of Object.entries(ASCII_FALLBACK_MAP)) {
+    normalized = normalized.split(char).join(replacement);
+  }
+  return normalized;
+}
+
 function encodeAscii(text: string): number[] {
+  const normalized = toPrinterAscii(text);
   const bytes: number[] = [];
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
     bytes.push(code >= 32 && code <= 126 ? code : 63);
   }
   return bytes;
@@ -91,9 +112,11 @@ export function buildEscPosReceipt(data: EscPosReceiptData): Uint8Array {
   }
   pushLine(divider);
 
-  pushLine(formatColumns("Subtotal", `Rs.${data.subtotal}`, width));
+  pushLine(formatColumns("Taxable Subtotal", `Rs.${data.subtotal}`, width));
   if (data.discountTotal && Number(data.discountTotal) > 0) {
-    pushLine(formatColumns("Discount", `-Rs.${data.discountTotal}`, width));
+    pushLine(
+      formatColumns("Discount (incl.)", `Rs.${data.discountTotal}`, width)
+    );
   }
   if (Number(data.cgstTotal) > 0 || Number(data.sgstTotal) > 0) {
     pushLine(formatColumns("CGST", `Rs.${data.cgstTotal}`, width));

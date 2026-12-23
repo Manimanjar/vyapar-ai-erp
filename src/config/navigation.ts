@@ -33,13 +33,13 @@ export const NAV_ITEMS: NavItem[] = [
     href: "/billing/",
     label: "POS Billing",
     icon: Receipt,
-    roles: ["owner", "admin", "cashier"],
+    roles: ["owner", "admin", "cashier", "salesman"],
   },
   {
     href: "/invoices/",
     label: "Invoices",
     icon: FileText,
-    roles: ["owner", "admin", "cashier"],
+    roles: ["owner", "admin", "cashier", "salesman"],
   },
   {
     href: "/khata/",
@@ -96,3 +96,22 @@ export const NAV_ITEMS: NavItem[] = [
     roles: ["owner", "admin", "cashier", "staff", "salesman", "delivery"],
   },
 ];
+
+/** Default landing route for each role after authentication. */
+export function getRoleLandingPath(role: UserRole | null | undefined): string {
+  switch (role) {
+    case "owner":
+    case "admin":
+      return "/dashboard/";
+    case "cashier":
+      return "/billing/";
+    case "staff":
+      return "/inventory/";
+    case "salesman":
+      return "/field/orders/";
+    case "delivery":
+      return "/field/deliveries/";
+    default:
+      return "/settings/";
+  }
+}

@@ -92,6 +92,44 @@ interface PendingOrderDraft {
 
 type BillDiscountType = "percent" | "flat";
 
+interface SubmittedSnapshot {
+  invoiceNo: string;
+  invoiceId: string | null;
+  isOffline: boolean;
+  invoiceDate: string;
+  partyName: string;
+  partyPhone: string | null;
+  partyGstin: string | null;
+  partyStateCode: string | null;
+  shopName: string;
+  shopGstin: string | null;
+  shopStateCode: string;
+  shopAddress: string | null;
+  shopPhone: string | null;
+  shopUpiId: string | null;
+  showBrandFooter: boolean;
+  printerPaperWidth: 58 | 80;
+  items: Array<{
+    name: string;
+    hsn: string;
+    qtyLabel: string;
+    rate: string;
+    taxableValue: string;
+    gstAmount: string;
+    lineTotal: string;
+  }>;
+  thermalItems: Array<{ name: string; qtyLabel: string; amount: string }>;
+  subtotal: string;
+  discountTotal: string;
+  cgstTotal: string;
+  sgstTotal: string;
+  igstTotal: string;
+  roundOff: string;
+  grandTotal: string;
+  amountPaid: number;
+  amountDue: string;
+}
+
 function safeDecimal(value: string): Decimal {
   if (value.trim() === "") return new Decimal(0);
   try {
@@ -122,7 +160,7 @@ function parseBillDiscountInput(value: string, type: BillDiscountType): string {
 
 export default function BillingPage() {
   const router = useRouter();
-  const { shop } = useAuth();
+  const { shop, isLocked } = useAuth();
 
   const [inventory, setInventory] = useState<InventoryProductSummary[]>([]);
   const [parties, setParties] = useState<Party[]>([]);
@@ -131,6 +169,7 @@ export default function BillingPage() {
   const cartRef = useRef<CartLine[]>([]);
   const setCart = useCallback(
     (updater: CartLine[] | ((prev: CartLine[]) => CartLine[])) => {
+      if (submittingRef.current) return;
       const resolved =
         typeof updater === "function"
           ? (updater as (prev: CartLine[]) => CartLine[])(cartRef.current)
@@ -158,7 +197,10 @@ export default function BillingPage() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [partyModalOpen, setPartyModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [outcome, setOutcome] = useState<SubmitInvoiceOutcome | null>(null);
+  const [submittedSnapshot, setSubmittedSnapshot] =
+    useState<SubmittedSnapshot | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const pushToast = useCallback((type: ToastType, message: string) => {
@@ -188,7 +230,8 @@ export default function BillingPage() {
   }, [loadData]);
 
   const addProductToCart = useCallback(
-    (summary: InventoryProductSummary, initialQtyBase?: number) => {
+    (summary: InventoryProductSummary, initialQtyBase?: number): boolean => {
+      if (submittingRef.current) return false;
       const validBatches = summary.batches.filter(
         (b) =>
           b.is_active &&
@@ -201,11 +244,11 @@ export default function BillingPage() {
           "error",
           `No valid non-expired stock available for ${summary.product.name}.`
         );
-        return;
+        return false;
       }
 
       const firstBatch = validBatches[0];
-      if (!firstBatch) return;
+      if (!firstBatch) return false;
 
       const conv = summary.product.conversion_factor;
       // Default action (tap/scan) adds one selling unit: one pack when the
@@ -216,7 +259,7 @@ export default function BillingPage() {
           : conv > 1
             ? conv
             : 1;
-      if (addBase <= 0) return;
+      if (addBase <= 0) return false;
 
       const prev = cartRef.current;
       const existingIdx = prev.findIndex(
@@ -235,7 +278,7 @@ export default function BillingPage() {
             "error",
             `Only ${stock} ${summary.product.loose_unit} of ${summary.product.name} available in the selected batch.`
           );
-          return;
+          return false;
         }
         const desired = currentBase + addBase;
         const nextBase = Math.min(stock, desired);
@@ -251,7 +294,7 @@ export default function BillingPage() {
             idx === existingIdx ? { ...l, ...normalized } : l
           )
         );
-        return;
+        return true;
       }
 
       const stock = firstBatch.qty_available_base;
@@ -261,7 +304,7 @@ export default function BillingPage() {
           "error",
           `No stock available in batch ${firstBatch.batch_no}.`
         );
-        return;
+        return false;
       }
       if (takeBase < addBase) {
         pushToast(
@@ -283,6 +326,7 @@ export default function BillingPage() {
           discountPercent: "0",
         },
       ]);
+      return true;
     },
     [pushToast, setCart]
   );
@@ -329,14 +373,15 @@ export default function BillingPage() {
         pushToast("error", `No product found for barcode "${code}".`);
         return;
       }
-      addProductToCart(match);
-      pushToast("success", `Added ${match.product.name} to cart.`);
+      if (addProductToCart(match)) {
+        pushToast("success", `Added ${match.product.name} to cart.`);
+      }
     },
     [inventory, addProductToCart, pushToast]
   );
 
   useBarcodeScanner({
-    enabled: !scannerOpen && !partyModalOpen && !outcome,
+    enabled: !scannerOpen && !partyModalOpen && !outcome && !submitting && !isLocked,
     onScan: handleBarcodeScan,
   });
 
@@ -490,6 +535,7 @@ export default function BillingPage() {
 
   const updateLinePackLoose = useCallback(
     (idx: number, field: "packs" | "loose", rawValue: string) => {
+      if (submittingRef.current) return;
       setCart((prev) =>
         prev.map((line, i) => {
           if (i !== idx) return line;
@@ -507,6 +553,7 @@ export default function BillingPage() {
 
   const handleBatchChange = useCallback(
     (idx: number, nextBatchId: string) => {
+      if (submittingRef.current) return;
       const line = cartRef.current[idx];
       if (!line) return;
       const nextBatch = line.validBatches.find((b) => b.id === nextBatchId);
@@ -544,7 +591,7 @@ export default function BillingPage() {
   );
 
   const handleCheckout = async () => {
-    if (!shop || submitting) return;
+    if (!shop || submittingRef.current) return;
     if (checkoutIssue) {
       pushToast("error", checkoutIssue);
       return;
@@ -557,10 +604,79 @@ export default function BillingPage() {
       return;
     }
 
+    const grandTotalDec = safeDecimal(totals.grandTotal);
+    const amountPaidDec = effectiveAmountPaid;
+    const amountDueDec = Decimal.max(0, grandTotalDec.minus(amountPaidDec));
+    if (
+      !selectedParty &&
+      (paymentMode === "credit" || amountDueDec.gt(0))
+    ) {
+      pushToast(
+        "error",
+        "Select a customer before using credit or partial payment."
+      );
+      return;
+    }
+
     const today = new Date();
     const invoiceDate = toLocalDateIso(today);
     const fyCode = getIndianFYCode(today);
+    const shopState = shop.state_code ?? "27";
+    const partyName = selectedParty?.name ?? "Walk-in Cash";
+    const amountPaidNumber = Number(amountPaidDec.toFixed(2));
 
+    // Freeze everything needed for printing/sharing BEFORE the async call so
+    // later cart edits or background refresh can never mutate the receipt.
+    const snapshotBase: Omit<SubmittedSnapshot, "invoiceNo" | "invoiceId" | "isOffline"> = {
+      invoiceDate,
+      partyName,
+      partyPhone: selectedParty?.phone ?? null,
+      partyGstin: selectedParty?.gstin ?? null,
+      partyStateCode: selectedParty?.state_code ?? shopState,
+      shopName: shop.name,
+      shopGstin: shop.gstin,
+      shopStateCode: shopState,
+      shopAddress: shop.address,
+      shopPhone: shop.phone,
+      shopUpiId: shop.upi_id,
+      showBrandFooter: shop.show_brand_footer,
+      printerPaperWidth: shop.printer_paper_width ?? 80,
+      items: cart.map((l, idx) => ({
+        name: l.product.name,
+        hsn: l.product.hsn_code ?? "—",
+        qtyLabel: formatBaseUnits(
+          cartQtyBase(l),
+          l.product.conversion_factor,
+          l.product.pack_unit,
+          l.product.loose_unit
+        ),
+        rate: parseRateInput(l.unitRateBase),
+        taxableValue: totals.lines[idx]?.taxableValue ?? "0.00",
+        gstAmount: totals.lines[idx]?.taxTotal ?? "0.00",
+        lineTotal: totals.lines[idx]?.lineTotal ?? "0.00",
+      })),
+      thermalItems: cart.map((l, idx) => ({
+        name: l.product.name,
+        qtyLabel: formatBaseUnits(
+          cartQtyBase(l),
+          l.product.conversion_factor,
+          l.product.pack_unit,
+          l.product.loose_unit
+        ),
+        amount: totals.lines[idx]?.lineTotal ?? "0.00",
+      })),
+      subtotal: totals.subtotal,
+      discountTotal: totals.discountTotal,
+      cgstTotal: totals.cgstTotal,
+      sgstTotal: totals.sgstTotal,
+      igstTotal: totals.igstTotal,
+      roundOff: totals.roundOff,
+      grandTotal: totals.grandTotal,
+      amountPaid: amountPaidNumber,
+      amountDue: amountDueDec.toFixed(2),
+    };
+
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const result = await submitSaleInvoice(
@@ -569,13 +685,13 @@ export default function BillingPage() {
           p_idempotency_key: idempotencyKey,
           p_draft_client_id: null,
           p_party_id: selectedParty?.id ?? null,
-          p_party_name: selectedParty?.name ?? "Walk-in Cash",
+          p_party_name: partyName,
           p_party_gstin: selectedParty?.gstin ?? null,
-          p_party_state_code: selectedParty?.state_code ?? shop.state_code,
+          p_party_state_code: selectedParty?.state_code ?? shopState,
           p_invoice_date: invoiceDate,
           p_fy_code: fyCode,
           p_payment_mode: paymentMode,
-          p_amount_paid: Number(effectiveAmountPaid.toFixed(2)),
+          p_amount_paid: amountPaidNumber,
           p_round_off: Number(totals.roundOff),
           p_bill_discount_type: hasBillDiscount ? billDiscountType : null,
           p_bill_discount_value: hasBillDiscount
@@ -588,6 +704,13 @@ export default function BillingPage() {
             free_qty_base: toSafeNonNegativeInt(line.freeBase),
             unit_rate_base: Number(parseRateInput(line.unitRateBase)),
             discount_percent: Number(parseDiscountInput(line.discountPercent)),
+            // Immutable snapshots keep offline totals/labels exact even if
+            // product tax settings change before the queue syncs.
+            gst_rate: line.product.gst_rate,
+            tax_mode: line.product.tax_mode,
+            product_name: line.product.name,
+            hsn_code: line.product.hsn_code,
+            shop_state_code: shopState,
           })),
         },
         Number(totals.grandTotal),
@@ -595,6 +718,17 @@ export default function BillingPage() {
         sourceOrderId
       );
 
+      setSubmittedSnapshot({
+        ...snapshotBase,
+        invoiceNo: result.invoiceNo,
+        invoiceId: result.invoiceId,
+        isOffline: result.isOffline,
+        grandTotal: Number(result.grandTotal).toFixed(2),
+        amountDue: Decimal.max(
+          0,
+          new Decimal(result.grandTotal).minus(amountPaidDec)
+        ).toFixed(2),
+      });
       setOutcome(result);
       await loadData();
     } catch (err) {
@@ -603,6 +737,7 @@ export default function BillingPage() {
         err instanceof Error ? err.message : "Failed to post invoice"
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -621,12 +756,18 @@ export default function BillingPage() {
     setSourceOrderId(null);
     setIdempotencyKey(crypto.randomUUID());
     setOutcome(null);
+    setSubmittedSnapshot(null);
   };
 
   return (
-    <RoleGuard allowedRoles={["owner", "admin", "cashier"]}>
+    <RoleGuard allowedRoles={["owner", "admin", "cashier", "salesman"]}>
       <AppShell>
-        <div className="mx-auto grid max-w-7xl gap-6 lg:grid-cols-12">
+        <div
+          className={`mx-auto grid max-w-7xl gap-6 lg:grid-cols-12 ${
+            submitting ? "pointer-events-none select-none opacity-60" : ""
+          }`}
+          aria-busy={submitting}
+        >
           {/* Left: Item Search & Cart */}
           <div className="space-y-4 lg:col-span-8">
             <Card>
@@ -644,6 +785,7 @@ export default function BillingPage() {
                 <Button
                   type="button"
                   variant="secondary"
+                  disabled={submitting}
                   onClick={() => setScannerOpen(true)}
                 >
                   <Camera className="h-4 w-4" />
@@ -1032,20 +1174,20 @@ export default function BillingPage() {
 
         {/* Post-Checkout Modal */}
         <Modal
-          open={Boolean(outcome)}
+          open={Boolean(outcome && submittedSnapshot)}
           onClose={handleNewBill}
           title="Invoice Posted"
         >
-          {outcome ? (
+          {outcome && submittedSnapshot ? (
             <div className="space-y-4">
               <div className="flex items-center gap-3 text-emerald-400">
                 <CheckCircle2 className="h-7 w-7" />
                 <div>
                   <p className="text-base font-bold text-white">
-                    {outcome.invoiceNo}
+                    {submittedSnapshot.invoiceNo}
                   </p>
                   <p className="text-xs text-slate-400">
-                    {outcome.isOffline
+                    {submittedSnapshot.isOffline
                       ? "Saved offline — queued for sync"
                       : "Synced to GST ledger"}
                   </p>
@@ -1054,7 +1196,7 @@ export default function BillingPage() {
               <p className="text-sm">
                 Grand Total:{" "}
                 <strong className="text-white">
-                  ₹{outcome.grandTotal.toFixed(2)}
+                  ₹{submittedSnapshot.grandTotal}
                 </strong>
               </p>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -1071,44 +1213,41 @@ export default function BillingPage() {
                       return;
                     }
                     try {
-                      const upiUri = shop?.upi_id
-                        ? buildUpiUri({
-                            upiId: shop.upi_id,
-                            shopName: shop.name,
-                            amount: outcome.grandTotal,
-                            invoiceNo: outcome.invoiceNo,
-                          })
-                        : null;
+                      const snap = submittedSnapshot;
+                      const amountDueNumber = Number(snap.amountDue);
+                      const upiUri =
+                        snap.shopUpiId && amountDueNumber > 0
+                          ? buildUpiUri({
+                              upiId: snap.shopUpiId,
+                              shopName: snap.shopName,
+                              amount: snap.amountDue,
+                              invoiceNo: snap.invoiceNo,
+                            })
+                          : null;
                       const bytes = buildEscPosReceipt({
-                        paperWidth: shop?.printer_paper_width ?? 80,
-                        shopName: shop?.name ?? "VyaparAI ERP",
-                        shopGstin: shop?.gstin,
-                        shopPhone: shop?.phone,
-                        invoiceNo: outcome.invoiceNo,
-                        invoiceDate: toLocalDateIso(),
-                        partyName: selectedParty?.name ?? "Walk-in Cash",
-                        items: cart.map((l, idx) => ({
-                          name: l.product.name,
-                          qtyLabel: formatBaseUnits(
-                            cartQtyBase(l),
-                            l.product.conversion_factor,
-                            l.product.pack_unit,
-                            l.product.loose_unit
-                          ),
-                          amount: totals.lines[idx]?.lineTotal ?? "0.00",
-                        })),
-                        subtotal: totals.subtotal,
-                        discountTotal: totals.discountTotal,
-                        cgstTotal: totals.cgstTotal,
-                        sgstTotal: totals.sgstTotal,
-                        igstTotal: totals.igstTotal,
-                        roundOff: totals.roundOff,
-                        grandTotal: totals.grandTotal,
+                        paperWidth: snap.printerPaperWidth,
+                        shopName: snap.shopName,
+                        shopGstin: snap.shopGstin,
+                        shopPhone: snap.shopPhone,
+                        invoiceNo: snap.invoiceNo,
+                        invoiceDate: snap.invoiceDate,
+                        partyName: snap.partyName,
+                        items: snap.thermalItems,
+                        subtotal: snap.subtotal,
+                        discountTotal: snap.discountTotal,
+                        cgstTotal: snap.cgstTotal,
+                        sgstTotal: snap.sgstTotal,
+                        igstTotal: snap.igstTotal,
+                        roundOff: snap.roundOff,
+                        grandTotal: snap.grandTotal,
                         upiUri,
-                        showBrandFooter: shop?.show_brand_footer ?? true,
+                        showBrandFooter: snap.showBrandFooter,
                       });
                       await printEscPosOverBluetooth(bytes);
-                      pushToast("success", "Sent to Bluetooth thermal printer.");
+                      pushToast(
+                        "success",
+                        "Sent to Bluetooth thermal printer."
+                      );
                     } catch (err) {
                       pushToast(
                         "error",
@@ -1133,43 +1272,32 @@ export default function BillingPage() {
                 <Button
                   type="button"
                   variant="secondary"
-                  onClick={() =>
+                  onClick={() => {
+                    const snap = submittedSnapshot;
                     void downloadGstInvoicePdf({
-                      shopName: shop?.name ?? "VyaparAI ERP",
-                      shopGstin: shop?.gstin,
-                      shopStateCode: shop?.state_code ?? "27",
-                      shopAddress: shop?.address,
-                      shopPhone: shop?.phone,
-                      shopUpiId: shop?.upi_id,
-                      showBrandFooter: shop?.show_brand_footer ?? true,
-                      invoiceNo: outcome.invoiceNo,
-                      invoiceDate: toLocalDateIso(),
-                      partyName: selectedParty?.name ?? "Walk-in Cash",
-                      partyGstin: selectedParty?.gstin,
-                      partyStateCode: selectedParty?.state_code,
-                      items: cart.map((l, idx) => ({
-                        name: l.product.name,
-                        hsn: l.product.hsn_code ?? "—",
-                        qtyLabel: formatBaseUnits(
-                            cartQtyBase(l),
-                            l.product.conversion_factor,
-                            l.product.pack_unit,
-                            l.product.loose_unit
-                          ),
-                        rate: l.unitRateBase,
-                        taxableValue: totals.lines[idx]?.taxableValue ?? "0.00",
-                        gstAmount: totals.lines[idx]?.taxTotal ?? "0.00",
-                        lineTotal: totals.lines[idx]?.lineTotal ?? "0.00",
-                      })),
-                      subtotal: totals.subtotal,
-                      discountTotal: totals.discountTotal,
-                      cgstTotal: totals.cgstTotal,
-                      sgstTotal: totals.sgstTotal,
-                      igstTotal: totals.igstTotal,
-                      roundOff: totals.roundOff,
-                      grandTotal: totals.grandTotal,
-                    })
-                  }
+                      shopName: snap.shopName,
+                      shopGstin: snap.shopGstin,
+                      shopStateCode: snap.shopStateCode,
+                      shopAddress: snap.shopAddress,
+                      shopPhone: snap.shopPhone,
+                      shopUpiId: snap.shopUpiId,
+                      showBrandFooter: snap.showBrandFooter,
+                      invoiceNo: snap.invoiceNo,
+                      invoiceDate: snap.invoiceDate,
+                      partyName: snap.partyName,
+                      partyGstin: snap.partyGstin,
+                      partyStateCode: snap.partyStateCode,
+                      items: snap.items,
+                      subtotal: snap.subtotal,
+                      discountTotal: snap.discountTotal,
+                      cgstTotal: snap.cgstTotal,
+                      sgstTotal: snap.sgstTotal,
+                      igstTotal: snap.igstTotal,
+                      roundOff: snap.roundOff,
+                      grandTotal: snap.grandTotal,
+                      amountPaid: snap.amountPaid,
+                    });
+                  }}
                 >
                   <FileDown className="h-4 w-4" />
                   A4 GST PDF
@@ -1178,15 +1306,19 @@ export default function BillingPage() {
                   type="button"
                   variant="secondary"
                   onClick={() => {
+                    const snap = submittedSnapshot;
                     const url = buildWhatsAppReceiptUrl(
-                      selectedParty?.phone,
-                      shop?.name ?? "VyaparAI Shop",
-                      outcome.invoiceNo,
-                      outcome.grandTotal,
+                      snap.partyPhone,
+                      snap.shopName,
+                      snap.invoiceNo,
+                      snap.grandTotal,
                       {
-                        itemCount: cart.length,
-                        invoiceDate: toLocalDateIso(),
-                        upiId: shop?.upi_id ?? null,
+                        itemCount: snap.thermalItems.length,
+                        invoiceDate: snap.invoiceDate,
+                        upiId:
+                          Number(snap.amountDue) > 0
+                            ? snap.shopUpiId
+                            : null,
                       }
                     );
                     window.open(url, "_blank", "noopener,noreferrer");
@@ -1195,12 +1327,14 @@ export default function BillingPage() {
                   <MessageCircle className="h-4 w-4" />
                   WhatsApp Share
                 </Button>
-                {outcome.invoiceId ? (
+                {submittedSnapshot.invoiceId ? (
                   <Button
                     type="button"
                     variant="secondary"
                     onClick={() =>
-                      router.push(`/invoice/?id=${outcome.invoiceId}`)
+                      router.push(
+                        `/invoice/?id=${submittedSnapshot.invoiceId}`
+                      )
                     }
                   >
                     View Invoice
@@ -1214,34 +1348,26 @@ export default function BillingPage() {
           ) : null}
         </Modal>
 
-        {outcome ? (
+        {outcome && submittedSnapshot ? (
           <ThermalReceipt
-            paperWidth={shop?.printer_paper_width ?? 80}
-            shopName={shop?.name ?? "VyaparAI ERP"}
-            shopGstin={shop?.gstin}
-            shopPhone={shop?.phone}
-            shopUpiId={shop?.upi_id}
-            showBrandFooter={shop?.show_brand_footer ?? true}
-            invoiceNo={outcome.invoiceNo}
-            invoiceDate={toLocalDateIso()}
-            partyName={selectedParty?.name ?? "Walk-in Cash"}
-            items={cart.map((l, idx) => ({
-              name: l.product.name,
-              qtyLabel: formatBaseUnits(
-                            cartQtyBase(l),
-                            l.product.conversion_factor,
-                            l.product.pack_unit,
-                            l.product.loose_unit
-                          ),
-              amount: totals.lines[idx]?.lineTotal ?? "0.00",
-            }))}
-            subtotal={totals.subtotal}
-            discountTotal={totals.discountTotal}
-            cgstTotal={totals.cgstTotal}
-            sgstTotal={totals.sgstTotal}
-            igstTotal={totals.igstTotal}
-            roundOff={totals.roundOff}
-            grandTotal={totals.grandTotal}
+            paperWidth={submittedSnapshot.printerPaperWidth}
+            shopName={submittedSnapshot.shopName}
+            shopGstin={submittedSnapshot.shopGstin}
+            shopPhone={submittedSnapshot.shopPhone}
+            shopUpiId={submittedSnapshot.shopUpiId}
+            showBrandFooter={submittedSnapshot.showBrandFooter}
+            invoiceNo={submittedSnapshot.invoiceNo}
+            invoiceDate={submittedSnapshot.invoiceDate}
+            partyName={submittedSnapshot.partyName}
+            items={submittedSnapshot.thermalItems}
+            subtotal={submittedSnapshot.subtotal}
+            discountTotal={submittedSnapshot.discountTotal}
+            cgstTotal={submittedSnapshot.cgstTotal}
+            sgstTotal={submittedSnapshot.sgstTotal}
+            igstTotal={submittedSnapshot.igstTotal}
+            roundOff={submittedSnapshot.roundOff}
+            grandTotal={submittedSnapshot.grandTotal}
+            amountPaid={submittedSnapshot.amountPaid}
           />
         ) : null}
 

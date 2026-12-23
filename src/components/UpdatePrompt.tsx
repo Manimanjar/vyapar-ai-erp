@@ -19,7 +19,12 @@ export function UpdatePrompt() {
   const [remote, setRemote] = useState<VersionInfo | null>(null);
   const [open, setOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState("");
   const checkingRef = useRef(false);
+
+  useEffect(() => {
+    if (!open) setError("");
+  }, [open]);
 
   const checkForUpdate = useCallback(async () => {
     if (checkingRef.current) return;
@@ -66,42 +71,93 @@ export function UpdatePrompt() {
   }, [checkForUpdate]);
 
   const handleLater = () => {
+    if (updating) return;
     if (remote) dismissUpdateForSession(remote.buildId);
     setOpen(false);
   };
 
+  const verifyServerReachable = async (): Promise<boolean> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const probeUrl = new URL("/version.json", window.location.origin);
+      probeUrl.searchParams.set("t", String(Date.now()));
+      const probe = await fetch(probeUrl.toString(), {
+        method: "GET",
+        cache: "no-store",
+        headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+        signal: controller.signal,
+      });
+      if (!probe.ok) return false;
+      const shellUrl = new URL(window.location.pathname || "/", window.location.origin);
+      shellUrl.searchParams.set("t", String(Date.now()));
+      const shell = await fetch(shellUrl.toString(), {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      return shell.ok;
+    } catch {
+      return false;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
   const handleUpdateNow = async () => {
     if (updating) return;
+    setError("");
     setUpdating(true);
     try {
-      if ("serviceWorker" in navigator) {
-        const registrations = await navigator.serviceWorker.getRegistrations();
-        await Promise.allSettled(
-          registrations.map(async (registration) => {
-            try {
-              await registration.update();
-            } catch {
-              // Ignore update failures; unregistering below still clears it.
-            }
-            try {
-              await registration.unregister();
-            } catch {
-              // Continue to cache cleanup and reload.
-            }
-          })
+      // Prove the network can serve the new build before tearing down the
+      // service worker and caches; otherwise an offline update would brick
+      // the installed app.
+      const reachable = await verifyServerReachable();
+      if (!reachable) {
+        setError(
+          "Could not reach the update server. Check your connection and try again — your offline app is unchanged."
         );
+        return;
       }
-      if ("caches" in window) {
-        const keys = await caches.keys();
-        await Promise.allSettled(keys.map((key) => caches.delete(key)));
-      }
-    } catch (err: unknown) {
-      console.warn("Update cleanup skipped:", err);
-    }
 
-    const nextUrl = new URL(window.location.href);
-    nextUrl.searchParams.set("_v", remote?.buildId ?? String(Date.now()));
-    window.location.replace(nextUrl.toString());
+      try {
+        if ("serviceWorker" in navigator) {
+          const registrations =
+            await navigator.serviceWorker.getRegistrations();
+          await Promise.allSettled(
+            registrations.map(async (registration) => {
+              try {
+                await registration.update();
+              } catch {
+                // Ignore update failures; unregistering below still clears it.
+              }
+              try {
+                await registration.unregister();
+              } catch {
+                // Continue to cache cleanup and reload.
+              }
+            })
+          );
+        }
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.allSettled(keys.map((key) => caches.delete(key)));
+        }
+      } catch (err: unknown) {
+        console.warn("Update cleanup skipped:", err);
+      }
+
+      const nextUrl = new URL(window.location.href);
+      // Unique cache-buster so repeated attempts never reuse the same URL.
+      nextUrl.searchParams.set(
+        "_v",
+        `${remote?.buildId ?? "update"}-${Date.now()}`
+      );
+      window.location.replace(nextUrl.toString());
+    } finally {
+      // If navigation is blocked the modal stays usable for retry.
+      setUpdating(false);
+    }
   };
 
   return (
@@ -146,6 +202,11 @@ export function UpdatePrompt() {
             </p>
           </div>
         </div>
+        {error ? (
+          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {error}
+          </p>
+        ) : null}
         <p className="text-xs text-slate-500 dark:text-slate-400">
           Updating clears the offline app shell cache and reloads the latest
           version. Your local shop data stays on this device.

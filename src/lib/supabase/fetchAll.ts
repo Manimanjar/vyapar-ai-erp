@@ -21,14 +21,17 @@ export async function fetchAllRows<T>(
   pageSize: number = SUPABASE_PAGE_SIZE
 ): Promise<T[]> {
   const rows: T[] = [];
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+  const size = Math.max(1, Math.floor(pageSize));
+  let from = 0;
+  while (true) {
+    const { data, error } = await buildQuery().range(from, from + size - 1);
     if (error) {
       throw new Error(error.message || "Failed to load data");
     }
     const batch = data ?? [];
+    if (batch.length === 0) break;
     rows.push(...batch);
-    if (batch.length < pageSize) break;
+    from += batch.length;
   }
   return rows;
 }

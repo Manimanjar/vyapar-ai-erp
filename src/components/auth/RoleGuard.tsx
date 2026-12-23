@@ -3,7 +3,7 @@
 import React, { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { ShieldAlert, Wrench } from "lucide-react";
-import { Card } from "@/components/ui";
+import { Button, Card } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import type { UserRole } from "@/types/database";
 
@@ -14,7 +14,8 @@ export interface RoleGuardProps {
 
 export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
   const router = useRouter();
-  const { user, roleAssignment, isLoading, isConfigured } = useAuth();
+  const { user, roleAssignment, isLoading, contextError, isConfigured } =
+    useAuth();
 
   useEffect(() => {
     if (!isConfigured || isLoading) return;
@@ -22,10 +23,10 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
       router.replace("/login/");
       return;
     }
-    if (!roleAssignment) {
+    if (!roleAssignment && !contextError) {
       router.replace("/onboarding/");
     }
-  }, [isConfigured, isLoading, user, roleAssignment, router]);
+  }, [isConfigured, isLoading, user, roleAssignment, contextError, router]);
 
   if (!isConfigured) {
     return (
@@ -42,6 +43,22 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
               your Supabase project credentials.
             </p>
           </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!isLoading && user && !roleAssignment && contextError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 p-6">
+        <Card
+          title="Could not load your shop"
+          description={contextError}
+          className="max-w-md"
+        >
+          <Button type="button" onClick={() => window.location.reload()}>
+            Retry
+          </Button>
         </Card>
       </div>
     );

@@ -1,6 +1,7 @@
 import type {
   AddBatchPayload,
   CreatePartyPayload,
+  SalesOrderQueuePayload,
   SyncQueueItem,
   UpsertProductPayload,
 } from "@/lib/offline/db";
@@ -37,20 +38,26 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
 
   if (item.operationType === "record_party_payment") {
     const p = item.payload as RecordPartyPaymentParams;
-    const { error } = await supabase.rpc("record_party_payment", p);
+    const { error } = await supabase.rpc("record_party_payment", {
+      ...p,
+      p_idempotency_key: p.p_idempotency_key ?? item.idempotencyKey,
+    });
     if (error) throwRpcError(error);
     return;
   }
 
   if (item.operationType === "commit_purchase_bill") {
     const p = item.payload as CommitPurchaseBillParams;
-    const { error } = await supabase.rpc("commit_purchase_bill", p);
+    const { error } = await supabase.rpc("commit_purchase_bill", {
+      ...p,
+      p_idempotency_key: p.p_idempotency_key ?? item.idempotencyKey,
+    });
     if (error) throwRpcError(error);
     return;
   }
 
   if (item.operationType === "sales_order") {
-    const raw = item.payload as Partial<SalesOrderInput>;
+    const raw = item.payload as Partial<SalesOrderQueuePayload>;
     const parsed = salesOrderSchema.safeParse(raw);
     if (!parsed.success) {
       throw new Error(
@@ -58,7 +65,8 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
       );
     }
     const p = parsed.data;
-    const { error } = await supabase.from("sales_orders").insert({
+    const row = {
+      id: raw.order_id ?? crypto.randomUUID(),
       shop_id: p.shop_id,
       order_source: p.order_source,
       party_id: p.party_id ?? null,
@@ -68,10 +76,14 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
       estimated_total: Number.isFinite(p.estimated_total)
         ? p.estimated_total
         : 0,
-      status: "pending",
+      status: "pending" as const,
       gps_lat: p.gps_lat ?? null,
       gps_lng: p.gps_lng ?? null,
-    });
+    };
+    // Replaying after an ambiguous timeout must not duplicate the order.
+    const { error } = await supabase
+      .from("sales_orders")
+      .upsert(row, { onConflict: "id", ignoreDuplicates: true });
     if (error) throwRpcError(error);
     return;
   }
@@ -95,7 +107,7 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
         conversion_factor: p.data.conversion_factor,
         reorder_level_base: p.data.reorder_level_base,
         preferred_supplier_id: p.data.preferred_supplier_id ?? null,
-        is_public_catalog: p.data.is_public_catalog,
+        is_public_catalog: p.data.is_public_catalog ?? false,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "id" }
@@ -106,10 +118,11 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
 
   if (item.operationType === "add_batch") {
     const p = item.payload as AddBatchPayload;
-    const { error } = await supabase.from("batches").upsert(
-      {
-        id: p.batch_id,
-        shop_id: p.shop_id,
+    const { error } = await supabase.rpc("sync_product_batch", {
+      p_shop_id: p.shop_id,
+      p_batch_id: p.batch_id,
+      p_idempotency_key: item.idempotencyKey,
+      p_batch: {
         product_id: p.data.product_id,
         batch_no: p.data.batch_no.trim(),
         expiry_date: p.data.expiry_date || null,
@@ -118,10 +131,8 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
         sale_rate: p.data.sale_rate,
         qty_available_base: p.data.qty_available_base,
         is_active: p.data.is_active,
-        updated_at: new Date().toISOString(),
       },
-      { onConflict: "id" }
-    );
+    });
     if (error) throwRpcError(error);
     return;
   }
@@ -129,6 +140,8 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
   if (item.operationType === "create_party") {
     const p = item.payload as CreatePartyPayload;
     const nowIso = new Date().toISOString();
+    // ignoreDuplicates preserves any balance/payment updates already applied
+    // on the server if this replay follows an ambiguous timeout.
     const { error } = await supabase.from("parties").upsert(
       {
         id: p.party_id,
@@ -142,10 +155,13 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
         credit_limit: p.credit_limit,
         opening_balance: p.opening_balance,
         current_balance: p.opening_balance,
+        created_at: nowIso,
         updated_at: nowIso,
       },
-      { onConflict: "id" }
+      { onConflict: "id", ignoreDuplicates: true }
     );
     if (error) throwRpcError(error);
   }
 };
+
+export type { SalesOrderInput };

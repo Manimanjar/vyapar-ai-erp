@@ -106,6 +106,7 @@ jobs:
           APP_VERSION=$(node -p "require('./package.json').version")
           APK_OUT="VyaparAI-ERP-v${APP_VERSION}-ManiPP.apk"
           echo "APK_OUT=$APK_OUT" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.jks
             ALIAS="${KEY_ALIAS:-vyapar}"

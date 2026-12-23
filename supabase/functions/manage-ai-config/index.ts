@@ -16,33 +16,74 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function isPrivateOrBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (
-    host === "localhost" ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal")
-  ) {
+function isBlockedIpv4(host: string): boolean {
+  const match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!match) return false;
+  const parts = match.slice(1).map(Number);
+  if (parts.some((part) => !Number.isFinite(part) || part < 0 || part > 255)) {
     return true;
   }
-
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [, aStr, bStr] = ipv4Match;
-    const a = Number(aStr);
-    const b = Number(bStr);
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-  }
-
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0) return true; // 192.0.0.0/24, 192.0.2.0/24
+  if (a === 198 && (b === 18 || b === 19 || b === 51)) return true;
+  if (a === 203 && b === 0) return true;
+  if (a >= 224) return true; // multicast/reserved/broadcast
   return false;
 }
 
-function validateBaseUrl(rawUrl: string): string {
+function isBlockedIpv6(rawHost: string): boolean {
+  const host = rawHost.toLowerCase();
+  if (!host.includes(":")) return false;
+  if (host === "::" || host === "::1" || host === "0:0:0:0:0:0:0:1") {
+    return true;
+  }
+  // IPv4-mapped (::ffff:a.b.c.d or ::ffff:7f00:1) and compatible forms.
+  const mappedDotted = host.match(/::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mappedDotted) return isBlockedIpv4(mappedDotted[1]);
+  if (host.startsWith("::ffff:")) return true;
+  const firstHextet = host.split(":")[0];
+  if (firstHextet) {
+    const value = parseInt(firstHextet, 16);
+    if (Number.isFinite(value)) {
+      // fc00::/7 unique local, fe80::/10 link-local, ff00::/8 multicast,
+      // 2001:db8::/32 documentation, 64:ff9b::/96 NAT64.
+      if ((value & 0xfe00) === 0xfc00) return true;
+      if ((value & 0xffc0) === 0xfe80) return true;
+      if ((value & 0xff00) === 0xff00) return true;
+      if (value === 0x2001 && host.startsWith("2001:db8:")) return true;
+      if (host.startsWith("64:ff9b:")) return true;
+    }
+  }
+  return false;
+}
+
+function isBlockedHostLiteral(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".localdomain")
+  ) {
+    return true;
+  }
+  if (isBlockedIpv4(host)) return true;
+  if (isBlockedIpv6(host)) return true;
+  return false;
+}
+
+function isIpLiteralHost(host: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":");
+}
+
+async function validateBaseUrl(rawUrl: string): Promise<string> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -52,8 +93,35 @@ function validateBaseUrl(rawUrl: string): string {
   if (parsed.protocol !== "https:") {
     throw new Error("INVALID_BASE_URL: baseUrl must use https://");
   }
-  if (isPrivateOrBlockedHost(parsed.hostname)) {
+  if (parsed.username || parsed.password) {
+    throw new Error("INVALID_BASE_URL: credentials are not allowed in baseUrl");
+  }
+  if (parsed.port && parsed.port !== "443") {
+    throw new Error("INVALID_BASE_URL: only the standard HTTPS port is allowed");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isBlockedHostLiteral(host)) {
     throw new Error("SSRF_BLOCKED: Private or loopback host is not allowed");
+  }
+  if (!isIpLiteralHost(host) && typeof Deno !== "undefined" && typeof Deno.resolveDns === "function") {
+    let resolved: string[] = [];
+    try {
+      const [aRecords, aaaaRecords] = await Promise.all([
+        Deno.resolveDns(host, "A").catch(() => [] as string[]),
+        Deno.resolveDns(host, "AAAA").catch(() => [] as string[]),
+      ]);
+      resolved = [...aRecords, ...aaaaRecords];
+    } catch {
+      resolved = [];
+    }
+    if (resolved.length === 0) {
+      throw new Error("INVALID_BASE_URL: host could not be resolved");
+    }
+    for (const address of resolved) {
+      if (isBlockedHostLiteral(address)) {
+        throw new Error("SSRF_BLOCKED: Host resolves to a private address");
+      }
+    }
   }
   return parsed.toString().replace(/\/$/, "");
 }
@@ -220,7 +288,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     let safeBaseUrl: string | null = null;
     if (rawBaseUrl !== "") {
       try {
-        safeBaseUrl = validateBaseUrl(rawBaseUrl);
+        safeBaseUrl = await validateBaseUrl(rawBaseUrl);
       } catch (err) {
         return jsonResponse(
           { error: err instanceof Error ? err.message : "Invalid baseUrl" },
@@ -229,11 +297,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
     }
 
+    const { data: existing, error: existingError } = await adminClient
+      .from("shop_ai_settings")
+      .select("provider, base_url, model, encrypted_api_key, iv, key_last4")
+      .eq("shop_id", shopId)
+      .maybeSingle();
+    if (existingError) {
+      return jsonResponse({ error: existingError.message }, 500);
+    }
+
     let encryptedPayload: {
       encrypted_api_key?: string;
       iv?: string;
       key_last4?: string;
     } = {};
+    let retainsExistingKey = false;
 
     if (rawApiKey !== "") {
       if (!encryptionSecret) {
@@ -250,6 +328,29 @@ Deno.serve(async (req: Request): Promise<Response> => {
         encrypted_api_key: encrypted,
         iv,
         key_last4: last4,
+      };
+    } else if (existing?.encrypted_api_key) {
+      const previousBaseUrl =
+        typeof existing.base_url === "string"
+          ? existing.base_url.replace(/\/$/, "")
+          : null;
+      const providerChanged = existing.provider !== provider;
+      const baseUrlChanged = previousBaseUrl !== safeBaseUrl;
+      if (providerChanged || baseUrlChanged) {
+        return jsonResponse(
+          {
+            error:
+              "API key is required when changing the AI provider or base URL",
+          },
+          400
+        );
+      }
+      // Blank apiKey keeps the existing encrypted key while updating model etc.
+      retainsExistingKey = true;
+      encryptedPayload = {
+        encrypted_api_key: existing.encrypted_api_key,
+        iv: existing.iv,
+        key_last4: existing.key_last4,
       };
     }
 
@@ -272,13 +373,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse({ error: upsertError.message }, 500);
     }
 
+    const hasCustomKey = Boolean(
+      encryptedPayload.encrypted_api_key || retainsExistingKey
+    );
     return jsonResponse({
       provider,
       baseUrl: safeBaseUrl,
       model,
-      hasCustomKey: Boolean(encryptedPayload.encrypted_api_key),
-      keyLast4: encryptedPayload.key_last4 ?? null,
-      usingFallbackDefault: !encryptedPayload.encrypted_api_key,
+      hasCustomKey,
+      keyLast4: encryptedPayload.key_last4 ?? existing?.key_last4 ?? null,
+      usingFallbackDefault: !hasCustomKey,
     });
   }
 
@@ -286,6 +390,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const { error: updateError } = await adminClient
       .from("shop_ai_settings")
       .update({
+        provider: "gemini",
+        base_url: null,
+        model: "gemini-2.5-flash",
         encrypted_api_key: null,
         iv: null,
         key_last4: null,
@@ -298,7 +405,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse({ error: updateError.message }, 500);
     }
 
-    return jsonResponse({ cleared: true });
+    return jsonResponse({
+      cleared: true,
+      provider: "gemini",
+      baseUrl: null,
+      model: "gemini-2.5-flash",
+      hasCustomKey: false,
+      keyLast4: null,
+      usingFallbackDefault: true,
+    });
   }
 
   return jsonResponse({ error: "Method not allowed" }, 405);

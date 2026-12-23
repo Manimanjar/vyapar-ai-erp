@@ -1,10 +1,9 @@
-import { offlineDb } from "@/lib/offline/db";
-import { syncEngine } from "@/lib/offline/syncEngine";
+import { createDraftInvoiceNo, offlineDb } from "@/lib/offline/db";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { fetchAllRows, type RangeQuery } from "@/lib/supabase/fetchAll";
 import { toLocalDateIso } from "@/lib/date/localDate";
 import type { BatchInput, ProductInput } from "@/lib/validators/inventory";
-import type { Batch, Product } from "@/types/database";
+import type { Batch, CreateSaleInvoiceParams, Product } from "@/types/database";
 
 export type ExpiryStatus =
   | "EXPIRED"
@@ -71,6 +70,8 @@ export function sortBatchesFefo(batches: Batch[]): Batch[] {
   });
 }
 
+const RETAINED_QUEUE_STATUSES = ["pending", "syncing", "conflict", "failed"];
+
 export async function syncInventoryFromSupabase(shopId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) return;
@@ -109,16 +110,14 @@ export async function syncInventoryFromSupabase(shopId: string): Promise<void> {
   const [prodData, batchData, queued] = await Promise.all([
     loadProducts(),
     loadBatches(),
-    offlineDb.syncQueue
-      .where("status")
-      .anyOf(["pending", "syncing"])
-      .toArray(),
+    offlineDb.syncQueue.where("status").anyOf(RETAINED_QUEUE_STATUSES).toArray(),
   ]);
 
-  // Preserve locally created/edited rows still awaiting sync so a refresh does
-  // not wipe optimistic offline inventory before the queue drains.
+  // Preserve locally created/edited rows still awaiting sync (including rows
+  // that failed/conflicted so they remain visible until user resolution).
   const pendingProductIds = new Set<string>();
   const pendingBatchIds = new Set<string>();
+  const queuedSales: CreateSaleInvoiceParams[] = [];
   for (const item of queued) {
     if (item.operationType === "upsert_product") {
       const p = item.payload as { product_id?: string };
@@ -126,42 +125,71 @@ export async function syncInventoryFromSupabase(shopId: string): Promise<void> {
     } else if (item.operationType === "add_batch") {
       const p = item.payload as { batch_id?: string };
       if (p.batch_id) pendingBatchIds.add(p.batch_id);
+    } else if (item.operationType === "create_sale_invoice") {
+      queuedSales.push(item.payload as CreateSaleInvoiceParams);
     }
   }
 
-  if (prodData) {
-    const serverProducts = prodData as Product[];
-    // Pending local rows win even when the server already has an older copy
-    // (offline edit of an existing product).
-    const preserved = pendingProductIds.size
-      ? (
-          await offlineDb.products.where("shop_id").equals(shopId).toArray()
-        ).filter((p) => pendingProductIds.has(p.id))
-      : [];
-    await offlineDb.products.where("shop_id").equals(shopId).delete();
-    if (serverProducts.length > 0) {
-      await offlineDb.products.bulkPut(serverProducts);
-    }
-    if (preserved.length > 0) {
-      await offlineDb.products.bulkPut(preserved);
-    }
-  }
+  const localProducts = await offlineDb.products
+    .where("shop_id")
+    .equals(shopId)
+    .toArray();
+  const localBatches = await offlineDb.batches
+    .where("shop_id")
+    .equals(shopId)
+    .toArray();
 
-  if (batchData) {
-    const serverBatches = batchData as Batch[];
-    const preserved = pendingBatchIds.size
-      ? (
-          await offlineDb.batches.where("shop_id").equals(shopId).toArray()
-        ).filter((b) => pendingBatchIds.has(b.id))
-      : [];
-    await offlineDb.batches.where("shop_id").equals(shopId).delete();
-    if (serverBatches.length > 0) {
-      await offlineDb.batches.bulkPut(serverBatches);
+  await offlineDb.transaction(
+    "rw",
+    [offlineDb.products, offlineDb.batches],
+    async () => {
+      if (prodData) {
+        const mergedProducts = new Map<string, Product>();
+        for (const p of prodData as Product[]) mergedProducts.set(p.id, p);
+        for (const p of localProducts) {
+          if (pendingProductIds.has(p.id)) mergedProducts.set(p.id, p);
+        }
+        await offlineDb.products.where("shop_id").equals(shopId).delete();
+        if (mergedProducts.size > 0) {
+          await offlineDb.products.bulkPut(Array.from(mergedProducts.values()));
+        }
+      }
+
+      if (batchData) {
+        const mergedBatches = new Map<string, Batch>();
+        for (const b of batchData as Batch[]) mergedBatches.set(b.id, b);
+        for (const b of localBatches) {
+          if (pendingBatchIds.has(b.id)) mergedBatches.set(b.id, b);
+        }
+
+        // Re-apply optimistic deductions for queued offline sales, otherwise
+        // refreshing from the server silently resurrects already-sold stock.
+        for (const sale of queuedSales) {
+          for (const line of sale.p_items ?? []) {
+            if (!line.batch_id) continue;
+            const batch = mergedBatches.get(line.batch_id);
+            if (!batch) continue;
+            const needed =
+              Math.max(0, Math.floor(Number(line.qty_base) || 0)) +
+              Math.max(0, Math.floor(Number(line.free_qty_base) || 0));
+            if (needed <= 0) continue;
+            mergedBatches.set(batch.id, {
+              ...batch,
+              qty_available_base: Math.max(
+                0,
+                batch.qty_available_base - needed
+              ),
+            });
+          }
+        }
+
+        await offlineDb.batches.where("shop_id").equals(shopId).delete();
+        if (mergedBatches.size > 0) {
+          await offlineDb.batches.bulkPut(Array.from(mergedBatches.values()));
+        }
+      }
     }
-    if (preserved.length > 0) {
-      await offlineDb.batches.bulkPut(preserved);
-    }
-  }
+  );
 }
 
 export async function listInventoryWithBatches(
@@ -225,6 +253,48 @@ export async function listInventoryWithBatches(
     });
 }
 
+async function updateQueuedOperation(
+  idempotencyKey: string,
+  operationType: "upsert_product" | "add_batch",
+  payload: unknown
+): Promise<void> {
+  await offlineDb.transaction("rw", offlineDb.syncQueue, async () => {
+    const existing = await offlineDb.syncQueue
+      .where("idempotencyKey")
+      .equals(idempotencyKey)
+      .first();
+    if (existing?.id !== undefined) {
+      await offlineDb.syncQueue.update(existing.id, {
+        payload: payload as never,
+        status: "pending",
+        errorCode: null,
+        errorMessage: null,
+        retryCount: 0,
+        leaseOwner: null,
+        leaseUntil: null,
+      });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("vyapar:sync-enqueued"));
+      }
+      return;
+    }
+    await offlineDb.syncQueue.add({
+      idempotencyKey,
+      draftInvoiceNo: createDraftInvoiceNo(idempotencyKey),
+      operationType,
+      payload: payload as never,
+      status: "pending",
+      errorCode: null,
+      errorMessage: null,
+      retryCount: 0,
+      createdAt: Date.now(),
+    });
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("vyapar:sync-enqueued"));
+    }
+  });
+}
+
 export async function upsertProduct(
   shopId: string,
   input: ProductInput,
@@ -273,16 +343,39 @@ export async function upsertProduct(
     conversion_factor: input.conversion_factor,
     reorder_level_base: input.reorder_level_base,
     preferred_supplier_id: input.preferred_supplier_id ?? null,
-    is_public_catalog: input.is_public_catalog,
+    is_public_catalog: input.is_public_catalog ?? false,
     created_at: existing?.created_at ?? nowIso,
     updated_at: nowIso,
   };
+
+  const deterministicKey = `upsert-product-${resolvedId}`;
+  const queuedExisting = await offlineDb.syncQueue
+    .where("idempotencyKey")
+    .equals(deterministicKey)
+    .first();
+
+  const queueForLater = async (): Promise<Product> => {
+    await offlineDb.products.put(localProduct);
+    await updateQueuedOperation(deterministicKey, "upsert_product", {
+      shop_id: shopId,
+      product_id: resolvedId,
+      data: input,
+    });
+    return localProduct;
+  };
+
+  // If an earlier offline edit is still queued, keep editing the queued
+  // payload instead of racing the server with an out-of-order update.
+  if (queuedExisting && queuedExisting.status !== "syncing") {
+    return queueForLater();
+  }
 
   const supabase = getSupabaseClient();
   let fallbackToQueue = !supabase || !isNavigatorOnline();
 
   if (supabase && !fallbackToQueue) {
     const payload = {
+      id: resolvedId,
       shop_id: shopId,
       name: localProduct.name,
       sku: localProduct.sku,
@@ -301,16 +394,13 @@ export async function upsertProduct(
       updated_at: nowIso,
     };
     try {
-      const query = productId
-        ? supabase
-            .from("products")
-            .update(payload)
-            .eq("id", productId)
-            .eq("shop_id", shopId)
-            .select("*")
-            .single()
-        : supabase.from("products").insert(payload).select("*").single();
-      const { data, error } = await query;
+      // Upsert by client UUID works for both new offline-created products and
+      // edits, avoiding PGRST116 when the initial insert hasn't synced yet.
+      const { data, error } = await supabase
+        .from("products")
+        .upsert(payload, { onConflict: "id" })
+        .select("*")
+        .single();
       if (!error && data) {
         const saved = data as Product;
         await offlineDb.products.put(saved);
@@ -346,26 +436,22 @@ export async function upsertProduct(
   }
 
   if (fallbackToQueue) {
-    await offlineDb.products.put(localProduct);
-    await syncEngine.enqueue(
-      "upsert_product",
-      { shop_id: shopId, product_id: resolvedId, data: input },
-      `upsert-product-${resolvedId}-${crypto.randomUUID()}`
-    );
-    return localProduct;
+    return queueForLater();
   }
 
   throw new Error("Failed to save product");
 }
 
-export async function addBatch(
+function mergeBatchRows(
+  existing: Batch | undefined,
   shopId: string,
-  input: BatchInput
-): Promise<Batch> {
-  const nowIso = new Date().toISOString();
-  const batchId = crypto.randomUUID();
-  const localBatch: Batch = {
-    id: batchId,
+  batchId: string,
+  input: BatchInput,
+  deltaQty: number,
+  nowIso: string
+): Batch {
+  return {
+    id: existing?.id ?? batchId,
     shop_id: shopId,
     product_id: input.product_id,
     batch_no: input.batch_no.trim(),
@@ -373,35 +459,74 @@ export async function addBatch(
     mrp: input.mrp,
     purchase_rate: input.purchase_rate,
     sale_rate: input.sale_rate,
-    qty_available_base: input.qty_available_base,
+    qty_available_base: (existing?.qty_available_base ?? 0) + deltaQty,
     is_active: input.is_active,
-    created_at: nowIso,
+    created_at: existing?.created_at ?? nowIso,
     updated_at: nowIso,
   };
+}
+
+export async function addBatch(
+  shopId: string,
+  input: BatchInput
+): Promise<Batch> {
+  const nowIso = new Date().toISOString();
+  const batchNo = input.batch_no.trim();
+
+  // Offline duplicate batches with the same natural key (shop, product,
+  // batch_no) must merge locally; inserting a second row would fail unique
+  // constraints during sync and lose stock.
+  const siblings = await offlineDb.batches
+    .where("shop_id")
+    .equals(shopId)
+    .toArray();
+  const existing = siblings.find(
+    (b) =>
+      b.product_id === input.product_id &&
+      b.batch_no.trim().toUpperCase() === batchNo.toUpperCase()
+  );
+
+  const batchId = existing?.id ?? crypto.randomUUID();
+  const deltaQty = input.qty_available_base;
+  const localBatch = mergeBatchRows(
+    existing,
+    shopId,
+    batchId,
+    input,
+    deltaQty,
+    nowIso
+  );
+  const idempotencyKey = `add-batch-${crypto.randomUUID()}`;
 
   const supabase = getSupabaseClient();
   let fallbackToQueue = !supabase || !isNavigatorOnline();
 
   if (supabase && !fallbackToQueue) {
     try {
-      const { data, error } = await supabase
-        .from("batches")
-        .insert({
-          shop_id: shopId,
+      const { data, error } = await supabase.rpc("sync_product_batch", {
+        p_shop_id: shopId,
+        p_batch_id: batchId,
+        p_idempotency_key: idempotencyKey,
+        p_batch: {
           product_id: input.product_id,
-          batch_no: localBatch.batch_no,
-          expiry_date: localBatch.expiry_date,
+          batch_no: batchNo,
+          expiry_date: input.expiry_date || null,
           mrp: input.mrp,
           purchase_rate: input.purchase_rate,
           sale_rate: input.sale_rate,
-          qty_available_base: input.qty_available_base,
+          qty_available_base: deltaQty,
           is_active: input.is_active,
-        })
-        .select("*")
-        .single();
-
+        },
+      });
       if (!error && data) {
         const saved = data as Batch;
+        if (existing && existing.id !== saved.id) {
+          await offlineDb.batches.delete(existing.id);
+        }
+        if (saved.id !== localBatch.id) {
+          // A server-side batch with the same natural key already existed.
+          await offlineDb.batches.delete(localBatch.id);
+        }
         await offlineDb.batches.put(saved);
         return saved;
       }
@@ -426,11 +551,12 @@ export async function addBatch(
 
   if (fallbackToQueue) {
     await offlineDb.batches.put(localBatch);
-    await syncEngine.enqueue(
-      "add_batch",
-      { shop_id: shopId, batch_id: batchId, data: input },
-      `add-batch-${batchId}-${crypto.randomUUID()}`
-    );
+    await updateQueuedOperation(idempotencyKey, "add_batch", {
+      shop_id: shopId,
+      batch_id: localBatch.id,
+      mode: "merge",
+      data: { ...input, batch_no: batchNo, qty_available_base: deltaQty },
+    });
     return localBatch;
   }
 
@@ -466,3 +592,4 @@ export async function adjustBatchStock(
   });
   return result.new_qty;
 }
+

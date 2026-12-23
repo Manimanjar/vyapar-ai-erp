@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -28,6 +28,8 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { calculateInvoiceTotals, toSafeNonNegativeInt } from "@/lib/math/gstEngine";
 import { compressImageFile } from "@/lib/media/compressImage";
+import { isValidIsoDate } from "@/lib/date/localDate";
+import { offlineDb } from "@/lib/offline/db";
 import { syncEngine } from "@/lib/offline/syncEngine";
 import {
   listInventoryWithBatches,
@@ -95,6 +97,33 @@ function safeNonNegativeDecimal(value: unknown, fallback: number): number {
 
 function decimalString(value: unknown, fallback: number): string {
   return String(safeNonNegativeDecimal(value, fallback));
+}
+
+function safeClampedDecimalString(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number
+): string {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return String(fallback);
+  return String(Math.min(max, Math.max(min, n)));
+}
+
+function isTransportFailure(err: unknown): boolean {
+  const anyErr = err as { message?: string; code?: string } | null;
+  if (anyErr?.code) return false;
+  const msg = (anyErr?.message ?? (err instanceof Error ? err.message : "")).toLowerCase();
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("network") ||
+    msg.includes("timeout") ||
+    msg.includes("timed out") ||
+    msg.includes("offline") ||
+    msg.includes("load failed") ||
+    msg.includes("socket") ||
+    msg.includes("fetch failed")
+  );
 }
 
 export default function PurchaseScanPage() {
@@ -248,9 +277,7 @@ export default function PurchaseScanPage() {
           productId: matchedProd?.id ?? null,
           name: it.name ?? "",
           batchNo: it.batchNo ?? "",
-          expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(it.expiryDate ?? "")
-            ? it.expiryDate
-            : "",
+          expiryDate: isValidIsoDate(it.expiryDate ?? "") ? it.expiryDate : "",
           hsnCode: it.hsnCode ?? "",
           qtyPacks: safeInputNumber(it.qtyPacks, 1, 1, 1_000_000),
           freeQtyPacks: safeInputNumber(it.freeQtyPacks, 0, 0, 1_000_000),
@@ -290,18 +317,104 @@ export default function PurchaseScanPage() {
   const totals = useMemo(() => {
     const shopState = shop?.state_code ?? "27";
     const supState = selectedSupplier?.state_code ?? shopState;
-    return calculateInvoiceTotals(
-      rows.map((r) => ({
-        qtyBase: Math.max(1, r.qtyPacks),
-        unitRateBase: r.purchaseRate || "0",
-        discountPercent: r.discountPercent || "0",
-        gstRate: r.gstRate || "0",
-        taxMode: "exclusive",
-      })),
-      shopState,
-      supState
-    );
+    try {
+      return calculateInvoiceTotals(
+        rows.map((r) => ({
+          qtyBase: Math.max(1, toSafeNonNegativeInt(r.qtyPacks) || 1),
+          unitRateBase: safeClampedDecimalString(
+            r.purchaseRate,
+            0,
+            0,
+            99999999
+          ),
+          discountPercent: safeClampedDecimalString(
+            r.discountPercent,
+            0,
+            0,
+            100
+          ),
+          gstRate: safeClampedDecimalString(r.gstRate, 0, 0, 100),
+          taxMode: "exclusive" as const,
+        })),
+        shopState,
+        supState
+      );
+    } catch {
+      // Malformed intermediate input must never crash the page during render.
+      return {
+        subtotal: "0.00",
+        discountTotal: "0.00",
+        billDiscountTotal: "0.00",
+        cgstTotal: "0.00",
+        sgstTotal: "0.00",
+        igstTotal: "0.00",
+        roundOff: "0.00",
+        grandTotal: "0.00",
+        lines: [],
+      };
+    }
   }, [rows, shop, selectedSupplier]);
+
+  const committingRef = useRef(false);
+  const attemptKeyRef = useRef<string | null>(null);
+
+  // Any edit to the bill changes the payload, so a fresh retry must use a new
+  // idempotency key instead of replaying the previous attempt's key.
+  useEffect(() => {
+    attemptKeyRef.current = null;
+  }, [rows, billNo, supplierId, tab]);
+
+  const projectQueuedPurchase = useCallback(
+    async (
+      shopId: string,
+      items: Array<{
+        product_id: string | null;
+        batch_no: string;
+        expiry_date: string | null;
+        mrp: number;
+        purchase_rate: number;
+        sale_rate: number;
+        qty_packs: number;
+        free_qty_base: number;
+        conversion_factor: number;
+      }>
+    ) => {
+      const nowIso = new Date().toISOString();
+      for (const item of items) {
+        if (!item.product_id) continue;
+        const product = products.find((p) => p.id === item.product_id);
+        const conv = product?.conversion_factor ?? item.conversion_factor ?? 1;
+        const addBase = item.qty_packs * conv + item.free_qty_base;
+        if (addBase <= 0) continue;
+        const siblings = await offlineDb.batches
+          .where("shop_id")
+          .equals(shopId)
+          .toArray();
+        const existing = siblings.find(
+          (b) =>
+            b.product_id === item.product_id &&
+            b.batch_no.trim().toUpperCase() ===
+              item.batch_no.trim().toUpperCase()
+        );
+        const merged = {
+          id: existing?.id ?? crypto.randomUUID(),
+          shop_id: shopId,
+          product_id: item.product_id,
+          batch_no: item.batch_no.trim(),
+          expiry_date: item.expiry_date ?? existing?.expiry_date ?? null,
+          mrp: item.mrp,
+          purchase_rate: item.purchase_rate,
+          sale_rate: item.sale_rate || item.mrp,
+          qty_available_base: (existing?.qty_available_base ?? 0) + addBase,
+          is_active: true,
+          created_at: existing?.created_at ?? nowIso,
+          updated_at: nowIso,
+        };
+        await offlineDb.batches.put(merged);
+      }
+    },
+    [products]
+  );
 
   const handleCommitBill = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -326,8 +439,11 @@ export default function PurchaseScanPage() {
       }
       const freePacks = toSafeNonNegativeInt(r.freeQtyPacks);
       const expiryDate = r.expiryDate.trim();
-      if (expiryDate && !/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
-        pushToast("error", `Row #${idx + 1}: expiry date must be YYYY-MM-DD.`);
+      if (expiryDate && !isValidIsoDate(expiryDate)) {
+        pushToast(
+          "error",
+          `Row #${idx + 1}: expiry date must be a valid YYYY-MM-DD date.`
+        );
         return;
       }
       const gstRate = Number(r.gstRate);
@@ -405,36 +521,94 @@ export default function PurchaseScanPage() {
       return;
     }
 
+    if (committingRef.current) return;
+    if (!attemptKeyRef.current) {
+      attemptKeyRef.current = crypto.randomUUID();
+    }
+    const idempotencyKey = attemptKeyRef.current;
     const payload = {
       p_shop_id: shop.id,
       p_supplier_id: supplierId || null,
       p_bill_no: billNo.trim(),
       p_bill_total: billTotal,
+      p_idempotency_key: idempotencyKey,
       p_items: items,
     };
 
+    committingRef.current = true;
     setCommitting(true);
     try {
       const supabase = getSupabaseClient();
       const isOnline =
         typeof window !== "undefined" ? window.navigator.onLine : true;
+      let queued = false;
 
       if (isOnline && supabase) {
-        const { error } = await supabase.rpc("commit_purchase_bill", payload);
-        if (error) {
-          pushToast("error", error.message);
+        try {
+          const { error } = await supabase.rpc(
+            "commit_purchase_bill",
+            payload
+          );
+          if (error) {
+            if (isTransportFailure(error)) {
+              queued = true;
+            } else {
+              attemptKeyRef.current = null;
+              pushToast("error", error.message);
+              return;
+            }
+          }
+        } catch (err) {
+          if (isTransportFailure(err)) {
+            queued = true;
+          } else {
+            attemptKeyRef.current = null;
+            pushToast(
+              "error",
+              err instanceof Error ? err.message : "Failed to commit purchase bill"
+            );
+            return;
+          }
+        }
+
+        if (!queued) {
+          try {
+            await syncInventoryFromSupabase(shop.id);
+          } catch {
+            // Posted bill remains committed even if cache refresh fails.
+          }
+          attemptKeyRef.current = null;
+          await loadCache();
+          pushToast("success", `Purchase bill ${billNo} committed to inventory.`);
+          setBillNo("");
+          setRows([]);
           return;
         }
-        await syncInventoryFromSupabase(shop.id);
-        pushToast("success", `Purchase bill ${billNo} committed to inventory.`);
       } else {
-        await syncEngine.enqueue("commit_purchase_bill", payload);
-        pushToast("info", `Offline: Purchase bill ${billNo} queued for sync.`);
+        queued = true;
       }
 
-      setBillNo("");
-      setRows([]);
+      if (queued) {
+        // Recoverable local projection: merge stock into existing linked
+        // products' batches so the inventory list reflects the queued bill
+        // before sync; the stable idempotency key makes retries safe.
+        await projectQueuedPurchase(shop.id, items);
+        await syncEngine.enqueue(
+          "commit_purchase_bill",
+          payload,
+          idempotencyKey
+        );
+        attemptKeyRef.current = null;
+        await loadCache();
+        pushToast(
+          "info",
+          `Offline: Purchase bill ${billNo} queued for sync.`
+        );
+        setBillNo("");
+        setRows([]);
+      }
     } finally {
+      committingRef.current = false;
       setCommitting(false);
     }
   };

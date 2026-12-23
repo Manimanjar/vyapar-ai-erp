@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Check, Copy, RefreshCw, RotateCcw, Shield, Sparkles } from "lucide-react";
 import { RoleGuard } from "@/components/auth/RoleGuard";
 import { AppShell } from "@/components/layout/AppShell";
@@ -26,7 +27,7 @@ import {
 } from "@/config/brand";
 import { useAuth } from "@/context/AuthContext";
 import { toLocalDateIso } from "@/lib/date/localDate";
-import { clearPinLock, setPinLock } from "@/lib/auth/pinLock";
+import { clearPinLock, setPinLock, verifyPinLock } from "@/lib/auth/pinLock";
 import {
   isWebBluetoothSupported,
   printEscPosOverBluetooth,
@@ -79,6 +80,8 @@ export default function SettingsPage() {
   const {
     shop,
     roleAssignment,
+    memberships,
+    switchShop,
     accessToken,
     pinEnabled,
     idleMinutes,
@@ -86,6 +89,7 @@ export default function SettingsPage() {
     refreshPinConfig,
   } = useAuth();
 
+  const router = useRouter();
   const isAdminOrOwner =
     roleAssignment?.role === "owner" || roleAssignment?.role === "admin";
   const isOwner = roleAssignment?.role === "owner";
@@ -172,11 +176,17 @@ export default function SettingsPage() {
   const [aiApiKey, setAiApiKey] = useState("");
   const [aiMeta, setAiMeta] = useState<AiConfigMetadata | null>(null);
   const [savingAi, setSavingAi] = useState(false);
+  const [aiLoaded, setAiLoaded] = useState(false);
+  const [aiLoadError, setAiLoadError] = useState("");
 
   const loadAiConfig = useCallback(async () => {
     if (!shop || !accessToken || !isAdminOrOwner) return;
     const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? "";
-    if (!baseUrl) return;
+    if (!baseUrl) {
+      setAiLoadError("Supabase URL is not configured.");
+      return;
+    }
+    setAiLoadError("");
     try {
       const res = await fetch(
         `${baseUrl}/functions/v1/manage-ai-config?shop_id=${encodeURIComponent(
@@ -186,12 +196,23 @@ export default function SettingsPage() {
           headers: { Authorization: `Bearer ${accessToken}` },
         }
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const errJson = (await res.json()) as { error?: string };
+          if (errJson.error) detail = errJson.error;
+        } catch {
+          // Keep status detail.
+        }
+        setAiLoadError(`Could not load AI configuration: ${detail}`);
+        return;
+      }
       const data = (await res.json()) as Partial<AiConfigMetadata>;
       if (
         typeof data.provider !== "string" ||
         !Object.prototype.hasOwnProperty.call(AI_PRESETS, data.provider)
       ) {
+        setAiLoadError("AI configuration response was malformed.");
         return;
       }
       const provider = data.provider as AiProvider;
@@ -215,8 +236,14 @@ export default function SettingsPage() {
           : AI_PRESETS[provider].model
       );
       setAiBaseUrl(storedBaseUrl ?? AI_PRESETS[provider].baseUrl);
-    } catch {
-      // Edge function may not be deployed yet in local dev
+      setAiLoaded(true);
+      setAiLoadError("");
+    } catch (err) {
+      setAiLoadError(
+        `Could not load AI configuration: ${
+          err instanceof Error ? err.message : "network error"
+        }`
+      );
     }
   }, [shop, accessToken, isAdminOrOwner]);
 
@@ -233,7 +260,15 @@ export default function SettingsPage() {
   const handleSaveAi = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!shop || !accessToken) return;
+    if (!aiLoaded) {
+      pushToast(
+        "error",
+        "AI configuration has not loaded yet. Retry loading before saving."
+      );
+      return;
+    }
     const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? "";
+    const submittedKey = aiApiKey.trim();
     setSavingAi(true);
     try {
       const res = await fetch(`${baseUrl}/functions/v1/manage-ai-config`, {
@@ -267,7 +302,24 @@ export default function SettingsPage() {
         pushToast("error", "AI configuration response was malformed.");
         return;
       }
-      setAiMeta(json);
+      // A blank key field means "keep the existing encrypted key"; reflect
+      // that retained state instead of falling back to "no custom key".
+      const hadCustomKey = Boolean(aiMeta?.hasCustomKey);
+      const mergedMeta: AiConfigMetadata = submittedKey
+        ? {
+            ...json,
+            hasCustomKey: Boolean(json.hasCustomKey),
+            keyLast4: json.keyLast4 ?? null,
+            usingFallbackDefault: !json.hasCustomKey,
+          }
+        : {
+            ...json,
+            hasCustomKey: hadCustomKey || Boolean(json.hasCustomKey),
+            keyLast4:
+              json.keyLast4 ?? (hadCustomKey ? aiMeta?.keyLast4 ?? null : null),
+            usingFallbackDefault: !(hadCustomKey || Boolean(json.hasCustomKey)),
+          };
+      setAiMeta(mergedMeta);
       setAiApiKey("");
       pushToast("success", "Encrypted AI provider configuration saved.");
     } catch (err) {
@@ -305,8 +357,11 @@ export default function SettingsPage() {
         return;
       }
       setAiApiKey("");
+      setAiProvider("gemini");
+      setAiModel(AI_PRESETS.gemini.model);
+      setAiBaseUrl(AI_PRESETS.gemini.baseUrl);
       await loadAiConfig();
-      pushToast("success", "Custom API key cleared. Using fallback default.");
+      pushToast("success", "AI configuration reset to default.");
     } catch (err) {
       pushToast(
         "error",
@@ -414,24 +469,59 @@ export default function SettingsPage() {
 
   // Security & PIN Lock
   const [newPin, setNewPin] = useState("");
+  const [currentPin, setCurrentPin] = useState("");
   const [pinTimeout, setPinTimeout] = useState(String(idleMinutes));
+  const [pinBusy, setPinBusy] = useState(false);
 
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pinEnabled) {
+      if (!currentPin) {
+        pushToast("error", "Enter your current PIN to change the device lock.");
+        return;
+      }
+    }
+    setPinBusy(true);
     try {
+      if (pinEnabled) {
+        const verified = await verifyPinLock(currentPin);
+        if (!verified) {
+          pushToast("error", "Current PIN is incorrect.");
+          return;
+        }
+      }
       await setPinLock(newPin, Number(pinTimeout) || 5);
       refreshPinConfig();
       setNewPin("");
+      setCurrentPin("");
       pushToast("success", "4-digit PIN lock enabled on this device.");
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Invalid PIN");
+    } finally {
+      setPinBusy(false);
     }
   };
 
-  const handleDisablePin = () => {
-    clearPinLock();
-    refreshPinConfig();
-    pushToast("info", "Device PIN lock disabled.");
+  const handleDisablePin = async () => {
+    if (!currentPin) {
+      pushToast("error", "Enter your current PIN to disable the device lock.");
+      return;
+    }
+    setPinBusy(true);
+    try {
+      const verified = await verifyPinLock(currentPin);
+      if (!verified) {
+        pushToast("error", "Current PIN is incorrect.");
+        return;
+      }
+      clearPinLock();
+      refreshPinConfig();
+      setCurrentPin("");
+      setNewPin("");
+      pushToast("info", "Device PIN lock disabled.");
+    } finally {
+      setPinBusy(false);
+    }
   };
 
   const availableTabs = [
@@ -440,21 +530,17 @@ export default function SettingsPage() {
           { id: "shop", label: "Shop & Printer" },
           { id: "ai", label: "AI Config" },
           { id: "team", label: "Team & Roles" },
+          { id: "security", label: "Security & PIN" },
         ]
       : []),
-    { id: "security", label: "Security & PIN" },
     { id: "about", label: "About" },
   ];
 
-  useEffect(() => {
-    if (
-      roleAssignment &&
-      !isAdminOrOwner &&
-      (activeTab === "shop" || activeTab === "ai" || activeTab === "team")
-    ) {
-      setActiveTab("security");
-    }
-  }, [roleAssignment, isAdminOrOwner, activeTab]);
+  const effectiveTab = availableTabs.some((t) => t.id === activeTab)
+    ? activeTab
+    : isAdminOrOwner
+      ? "shop"
+      : "about";
 
   return (
     <RoleGuard
@@ -470,15 +556,45 @@ export default function SettingsPage() {
               Manage shop profile, printer preferences, AI keys, team roles, and
               device security.
             </p>
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              {memberships.length > 1 ? (
+                <div className="w-full max-w-xs">
+                  <Select
+                    label="Active Shop"
+                    value={shop?.id ?? ""}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      void switchShop(nextId).then((ok) => {
+                        if (!ok) {
+                          pushToast("error", "Could not switch shop.");
+                        }
+                      });
+                    }}
+                    options={memberships.map((m) => ({
+                      value: m.shop_id,
+                      label: `${m.shop_id.slice(0, 8)} (${m.role})`,
+                    }))}
+                  />
+                </div>
+              ) : null}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => router.push("/onboarding/?mode=join")}
+              >
+                Join Another Shop
+              </Button>
+            </div>
           </div>
 
           <Tabs
             tabs={availableTabs}
-            activeTab={activeTab}
+            activeTab={effectiveTab}
             onChange={setActiveTab}
           />
 
-          {activeTab === "shop" && isAdminOrOwner ? (
+          {effectiveTab === "shop" && isAdminOrOwner ? (
             <Card
               title="Shop Profile & Thermal Printer"
               description="Edits apply strictly to future bills. Historical invoices retain their frozen snapshot."
@@ -590,7 +706,7 @@ export default function SettingsPage() {
             </Card>
           ) : null}
 
-          {activeTab === "ai" && isAdminOrOwner ? (
+          {effectiveTab === "ai" && isAdminOrOwner ? (
             <Card
               title="AI Provider & Encrypted BYOK Vault"
               description="API keys are AES-GCM encrypted in Supabase Edge Functions and never returned to the browser."
@@ -606,6 +722,19 @@ export default function SettingsPage() {
               }
             >
               <form onSubmit={handleSaveAi} className="space-y-4">
+                {aiLoadError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                    <span>{aiLoadError}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void loadAiConfig()}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                ) : null}
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Select
                     label="AI Provider Preset"
@@ -648,7 +777,11 @@ export default function SettingsPage() {
                     <RotateCcw className="h-4 w-4" />
                     Reset to Default
                   </Button>
-                  <Button type="submit" loading={savingAi}>
+                  <Button
+                    type="submit"
+                    loading={savingAi}
+                    disabled={!aiLoaded || savingAi}
+                  >
                     Save AI Configuration
                   </Button>
                 </div>
@@ -656,7 +789,7 @@ export default function SettingsPage() {
             </Card>
           ) : null}
 
-          {activeTab === "team" && isAdminOrOwner ? (
+          {effectiveTab === "team" && isAdminOrOwner ? (
             <div className="space-y-4">
               <Card
                 title="Shop Invite Code"
@@ -762,7 +895,7 @@ export default function SettingsPage() {
             </div>
           ) : null}
 
-          {activeTab === "security" ? (
+          {effectiveTab === "security" ? (
             <Card
               title="Device Privacy & 4-Digit PIN Lock"
               description="Stored locally as a salted PBKDF2-SHA256 hash (legacy hashes upgrade on next unlock). Auto-locks after idle minutes; 5 wrong attempts trigger a 30s cooldown."
@@ -775,7 +908,24 @@ export default function SettingsPage() {
             >
               <form onSubmit={handleSavePin} className="space-y-4">
                 <div className="grid gap-4 sm:grid-cols-2">
+                  {pinEnabled ? (
+                    <Input
+                      name="current-pin"
+                      label="Current 4-Digit PIN"
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={4}
+                      required
+                      value={currentPin}
+                      onChange={(e) =>
+                        setCurrentPin(e.target.value.replace(/\D/g, ""))
+                      }
+                      placeholder="••••"
+                    />
+                  ) : null}
                   <Input
+                    name="new-pin"
                     label={pinEnabled ? "New 4-Digit PIN" : "Set 4-Digit PIN"}
                     type="password"
                     inputMode="numeric"
@@ -800,14 +950,15 @@ export default function SettingsPage() {
                     <Button
                       type="button"
                       variant="danger"
-                      onClick={handleDisablePin}
+                      loading={pinBusy}
+                      onClick={() => void handleDisablePin()}
                     >
                       Disable PIN Lock
                     </Button>
                   ) : (
                     <div />
                   )}
-                  <Button type="submit">
+                  <Button type="submit" loading={pinBusy}>
                     {pinEnabled ? "Update PIN" : "Enable PIN Lock"}
                   </Button>
                 </div>
@@ -815,7 +966,7 @@ export default function SettingsPage() {
             </Card>
           ) : null}
 
-          {activeTab === "about" ? (
+          {effectiveTab === "about" ? (
             <Card title={`About ${APP_NAME}`} description={APP_TAGLINE}>
               <dl className="grid gap-3 text-sm sm:grid-cols-2">
                 <div>

@@ -44,7 +44,7 @@ export async function syncPartiesFromSupabase(shopId: string): Promise<Party[]> 
   // Keep locally created parties still awaiting sync (offline-first).
   const queued = await offlineDb.syncQueue
     .where("status")
-    .anyOf(["pending", "syncing"])
+    .anyOf(["pending", "syncing", "conflict", "failed"])
     .filter((q) => q.operationType === "create_party")
     .toArray();
   const pendingIds = new Set(
@@ -57,15 +57,14 @@ export async function syncPartiesFromSupabase(shopId: string): Promise<Party[]> 
         await offlineDb.parties.where("shop_id").equals(shopId).toArray()
       ).filter((p) => pendingIds.has(p.id))
     : [];
-  await offlineDb.parties.where("shop_id").equals(shopId).delete();
-  if (typed.length > 0) {
-    await offlineDb.parties.bulkPut(typed);
-  }
-  if (preserved.length > 0) {
-    await offlineDb.parties.bulkPut(preserved);
-  }
   const merged = new Map(typed.map((p) => [p.id, p]));
   for (const p of preserved) merged.set(p.id, p);
+  await offlineDb.transaction("rw", offlineDb.parties, async () => {
+    await offlineDb.parties.where("shop_id").equals(shopId).delete();
+    if (merged.size > 0) {
+      await offlineDb.parties.bulkPut(Array.from(merged.values()));
+    }
+  });
   return Array.from(merged.values()).sort((a, b) =>
     a.name.localeCompare(b.name)
   );
@@ -126,6 +125,7 @@ export async function createParty(
       const { data, error } = await supabase
         .from("parties")
         .insert({
+          id: partyId,
           shop_id: shopId,
           type: localParty.type,
           name: localParty.name,

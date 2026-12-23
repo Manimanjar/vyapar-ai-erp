@@ -36,6 +36,7 @@ import {
 import { buildEscPosReceipt } from "@/lib/printer/escpos";
 import {
   buildWhatsAppReceiptUrl,
+  getInvoiceAmountDue,
   getInvoiceDetail,
   voidInvoice,
   type InvoiceDetailData,
@@ -73,6 +74,8 @@ function InvoiceDetailContent() {
     try {
       const data = await getInvoiceDetail(shop.id, invoiceId);
       setDetail(data);
+    } catch {
+      setDetail(null);
     } finally {
       setLoading(false);
     }
@@ -131,6 +134,9 @@ function InvoiceDetailContent() {
 
   const { invoice, items, creditNotes } = detail;
   const shopSnap = invoice.shop_snapshot;
+  const isQueuedDraft = invoice.id.startsWith("draft-");
+  const amountDue = getInvoiceAmountDue(invoice).toFixed(2);
+  const hasAmountDue = Number(amountDue) > 0;
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -179,14 +185,15 @@ function InvoiceDetailContent() {
                   igstTotal: Number(invoice.igst_total).toFixed(2),
                   roundOff: Number(invoice.round_off).toFixed(2),
                   grandTotal: Number(invoice.grand_total).toFixed(2),
-                  upiUri: upiId
-                    ? buildUpiUri({
-                        upiId,
-                        shopName: sName,
-                        amount: invoice.grand_total,
-                        invoiceNo: invoice.invoice_no,
-                      })
-                    : null,
+                  upiUri:
+                    upiId && hasAmountDue
+                      ? buildUpiUri({
+                          upiId,
+                          shopName: sName,
+                          amount: amountDue,
+                          invoiceNo: invoice.invoice_no,
+                        })
+                      : null,
                   showBrandFooter:
                     shopSnap?.show_brand_footer ??
                     shop?.show_brand_footer ??
@@ -256,6 +263,7 @@ function InvoiceDetailContent() {
                 igstTotal: Number(invoice.igst_total).toFixed(2),
                 roundOff: Number(invoice.round_off).toFixed(2),
                 grandTotal: Number(invoice.grand_total).toFixed(2),
+                amountPaid: Number(invoice.amount_paid),
               })
             }
           >
@@ -275,7 +283,9 @@ function InvoiceDetailContent() {
                 {
                   itemCount: items.length,
                   invoiceDate: invoice.invoice_date,
-                  upiId: shopSnap?.upi_id ?? shop?.upi_id ?? null,
+                  upiId: hasAmountDue
+                    ? shopSnap?.upi_id ?? shop?.upi_id ?? null
+                    : null,
                 }
               );
               window.open(url, "_blank", "noopener,noreferrer");
@@ -284,7 +294,9 @@ function InvoiceDetailContent() {
             <MessageCircle className="h-4 w-4" />
             WhatsApp Share
           </Button>
-          {isOwnerOrAdmin && invoice.status === "posted" ? (
+          {isOwnerOrAdmin &&
+          !isQueuedDraft &&
+          invoice.status === "posted" ? (
             <Button
               type="button"
               variant="danger"
@@ -302,7 +314,15 @@ function InvoiceDetailContent() {
         title={invoice.invoice_no}
         description={`Date: ${invoice.invoice_date} • Payment: ${invoice.payment_mode.toUpperCase()}`}
         actions={
-          <Badge tone={invoice.status === "posted" ? "emerald" : "rose"}>
+          <Badge
+            tone={
+              invoice.status === "posted"
+                ? "emerald"
+                : invoice.status === "voided"
+                  ? "rose"
+                  : "amber"
+            }
+          >
             {invoice.status.toUpperCase()}
           </Badge>
         }
@@ -380,12 +400,12 @@ function InvoiceDetailContent() {
         <dl className="mt-4 ml-auto max-w-xs space-y-1 text-xs">
           {Number(invoice.discount_total) > 0 ? (
             <div className="flex justify-between">
-              <dt className="text-slate-400">Discount</dt>
-              <dd>-₹{Number(invoice.discount_total).toFixed(2)}</dd>
+              <dt className="text-slate-400">Discount (included)</dt>
+              <dd>₹{Number(invoice.discount_total).toFixed(2)}</dd>
             </div>
           ) : null}
           <div className="flex justify-between">
-            <dt className="text-slate-400">Subtotal (Taxable)</dt>
+            <dt className="text-slate-400">Taxable Subtotal</dt>
             <dd>₹{Number(invoice.subtotal).toFixed(2)}</dd>
           </div>
           <div className="flex justify-between">
@@ -406,6 +426,14 @@ function InvoiceDetailContent() {
           <div className="flex justify-between border-t border-slate-800 pt-2 text-base font-bold text-white">
             <dt>Grand Total</dt>
             <dd>₹{Number(invoice.grand_total).toFixed(2)}</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt className="text-slate-400">Amount Paid</dt>
+            <dd>₹{Number(invoice.amount_paid).toFixed(2)}</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt className="text-slate-400">Balance Due</dt>
+            <dd>₹{amountDue}</dd>
           </div>
         </dl>
       </Card>
@@ -477,6 +505,7 @@ function InvoiceDetailContent() {
         igstTotal={Number(invoice.igst_total).toFixed(2)}
         roundOff={Number(invoice.round_off).toFixed(2)}
         grandTotal={Number(invoice.grand_total).toFixed(2)}
+        amountPaid={Number(invoice.amount_paid)}
       />
 
       <ToastContainer
@@ -491,7 +520,7 @@ function InvoiceDetailContent() {
 
 export default function InvoiceDetailPage() {
   return (
-    <RoleGuard allowedRoles={["owner", "admin", "cashier"]}>
+    <RoleGuard allowedRoles={["owner", "admin", "cashier", "salesman"]}>
       <AppShell>
         <Suspense
           fallback={

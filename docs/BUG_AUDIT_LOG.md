@@ -77,6 +77,27 @@
 
 ---
 
+## Adversarial Audit Round 4 — Deep Bug Hunt Fixes (2026-12-23, `v1.1.1`)
+
+| Bug ID | Severity | Layer | File | Symptom / Gap | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **BUG-034** | P0 | Offline Sync | `src/lib/offline/db.ts`, `syncEngine.ts`, `supabaseExecutor.ts` | Queue replays could duplicate invoices/parties/products/batches after ambiguous timeouts; concurrent tabs could process the same item. | **FIXED** (Dexie v2 lease claims, deterministic UUIDs/idempotency RPCs, unique idempotency keys) |
+| **BUG-035** | P1 | Offline Billing | `billingService.ts`, `billing/page.tsx`, `invoice/page.tsx` | Offline invoice totals ignored per-line GST mode and shop state; receipt/QR/WhatsApp totals could disagree after submit. | **FIXED** (per-line snapshots, frozen submitted snapshot, amount-due everywhere) |
+| **BUG-036** | P1 | Inventory / CSV | `inventory/csv.ts`, `CsvImportModal.tsx`, `0008` | CSV import lost metadata/loose remainder, computed wrong bill total, and duplicated products on retry; blank numeric cells silently became 0. | **FIXED** (header/BOM validation, metadata columns, exact bill total, product reuse RPC, stable chunk idempotency/resume) |
+| **BUG-037** | P1 | Purchases / Scan | `purchases/scan/page.tsx`, barcode helpers, `compressImage.ts` | NaN totals, stale idempotency keys across edits, orphan camera streams, EXIF-rotated bills, 8-char collision-prone loose labels. | **FIXED** (safe parsing, key reset, stream cleanup, orientation-aware compression, 12-char Code-39 labels + legacy resolution) |
+| **BUG-038** | P1 | Auth / PIN | `AuthContext.tsx`, `pinLock.ts`, `PinLockOverlay.tsx`, onboarding/login | Membership errors looked like "no role" and bounced to onboarding; PIN lock bypassable via reload/tab; PIN change did not require current PIN. | **FIXED** (context error gate, request tokens, offline snapshot, persisted lock + inert background, current-PIN verification, admin-only security) |
+| **BUG-039** | P1 | Deliveries / Orders / Backup | `field/deliveries`, `field/orders`, `reports/page.tsx`, `0008` | Delivery completion updated status only (no ledger/balance/amount_paid); duplicate assignments; orders could be invoiced twice or backup missed `invoice_items`. | **FIXED** (`complete_delivery` RPC, unique active delivery, pending guards, chunked item backup) |
+| **BUG-040** | P1 | Edge Security | `manage-ai-config`, `scan-bill`, `0008` | SSRF via DNS/redirect, quota race past daily limit, key reset quirks, unvalidated provider switches. | **FIXED** (DNS resolution private IP blocks, atomic quota reservation + release, retained-key/provider checks, default reset) |
+| **BUG-041** | P1 | Release / Update | `versionCheck.ts`, `UpdatePrompt.tsx`, `sw.js`, workflows | Update prompt could follow stale remote/downgrade; offline update attempt cleared app cache; SW reused old shell and cached RSC/JSON stale. | **FIXED** (semver/downgrade guard, reachability probe, buildId cache namespace, network-first RSC/JSON, version bump) |
+| **BUG-042** | P2 | Reports / Dashboard | `gstr1.ts`, `fetchAll.ts`, `dashboard/page.tsx` | GSTR-1 HSN omitted free qty and CSV allowed formula injection; pagination stopped on server-capped short pages; dashboard profit was hard-coded 18%. | **FIXED** (free qty included, formula neutralized, advance by returned rows, real margin from invoice lines vs batch cost) |
+| **BUG-043** | P2 | Tooling | `scripts/bug-bounty-static.mjs` | Static security audit always exited 0 even with P0 findings. | **FIXED** (non-zero exit when any P0 exists) |
+
+### Round 4 Verification
+- TypeScript, ESLint, Vitest, static audit, and Next static export build results are recorded in the handoff/final report for `v1.1.1`.
+- **Not verified live**: migration `0008` on a live Postgres/Supabase instance, physical Android/Bluetooth thermal hardware, and Playwright Chromium runtime.
+
+---
+
 ## Final Audit Scorecard
 - **Static & Security Scan (`node scripts/bug-bounty-static.mjs`)**: 0 P0/P1 findings (only accepted Next.js static CSP `'unsafe-inline'` note).
 - **Unit Tests (`vitest run`)**: 7/7 test files, 17/17 tests passing.

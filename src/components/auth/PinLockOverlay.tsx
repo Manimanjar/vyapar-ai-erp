@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Lock, LogOut } from "lucide-react";
 import { Button, Input } from "@/components/ui";
@@ -17,6 +17,7 @@ export function PinLockOverlay() {
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const [lockoutRemainingMs, setLockoutRemainingMs] = useState(0);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isLocked) return;
@@ -24,6 +25,31 @@ export function PinLockOverlay() {
     refresh();
     const timer = window.setInterval(refresh, 500);
     return () => window.clearInterval(timer);
+  }, [isLocked]);
+
+  // Make the rest of the document inert while locked so background modals,
+  // forms, keyboard shortcuts and hardware scanners cannot interact.
+  useEffect(() => {
+    if (!isLocked || typeof document === "undefined") return;
+    const overlay = overlayRef.current;
+    const siblings: HTMLElement[] = [];
+    for (const child of Array.from(document.body.children)) {
+      if (child === overlay) continue;
+      if (child instanceof HTMLElement) {
+        siblings.push(child);
+        child.inert = true;
+        child.setAttribute("aria-hidden", "true");
+      }
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      for (const el of siblings) {
+        el.inert = false;
+        el.removeAttribute("aria-hidden");
+      }
+      document.body.style.overflow = prevOverflow;
+    };
   }, [isLocked]);
 
   if (!isLocked) return null;
@@ -65,12 +91,22 @@ export function PinLockOverlay() {
   };
 
   const handleWipeLogout = async () => {
-    await signOutAndWipe();
-    router.replace("/login/");
+    try {
+      await signOutAndWipe();
+    } finally {
+      router.replace("/login/");
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 p-6 backdrop-blur-md">
+    <div
+      ref={overlayRef}
+      data-pin-overlay="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="App locked"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-6 backdrop-blur-md"
+    >
       <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
         <div className="mb-4 flex items-center gap-3 text-indigo-400">
           <Lock className="h-6 w-6" />
@@ -85,9 +121,11 @@ export function PinLockOverlay() {
         </div>
         <form onSubmit={handleUnlock} className="space-y-4">
           <Input
+            name="pin-unlock"
             label="Enter 4-Digit PIN"
             type="password"
             inputMode="numeric"
+            autoComplete="off"
             maxLength={4}
             value={pin}
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}

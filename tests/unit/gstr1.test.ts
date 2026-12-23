@@ -107,6 +107,20 @@ describe("gstr1", () => {
     expect(report.hsn[0]?.taxableValue).toBe("150.00");
   });
 
+  it("includes free quantity in HSN totals and neutralizes CSV formulas", () => {
+    const freeItems: InvoiceItem[] = [
+      { ...SAMPLE_ITEMS[0]!, free_qty_base: 3 },
+    ];
+    const report = buildGstr1Report([SAMPLE_INVOICES[0]!], freeItems);
+    expect(report.hsn[0]?.totalQtyBase).toBe(13);
+
+    const invoices: Invoice[] = [
+      { ...SAMPLE_INVOICES[0]!, party_name_snapshot: "=HYPERLINK(\"x\")" },
+    ];
+    const csv = gstr1ToCsv(buildGstr1Report(invoices, []));
+    expect(csv).toContain("'=HYPERLINK");
+  });
+
   it("escapes commas, quotes and newlines in CSV output", () => {
     const invoices: Invoice[] = [
       {

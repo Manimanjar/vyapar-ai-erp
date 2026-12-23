@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useId } from "react";
 
 export interface SelectOption {
   value: string;
@@ -22,7 +22,9 @@ export function Select({
   className = "",
   ...props
 }: SelectProps) {
-  const selectId = id ?? props.name;
+  const generatedId = useId();
+  const selectId = id ?? props.name ?? generatedId;
+  const selectName = props.name ?? selectId;
   return (
     <div className="flex flex-col gap-1.5">
       {label ? (
@@ -35,6 +37,7 @@ export function Select({
       ) : null}
       <select
         id={selectId}
+        name={selectName}
         className={`w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 dark:bg-slate-900 dark:text-slate-100 ${
           error
             ? "border-rose-500 focus:ring-rose-500/40"

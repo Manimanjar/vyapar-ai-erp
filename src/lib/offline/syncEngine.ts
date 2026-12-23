@@ -58,7 +58,12 @@ const TRANSIENT_NETWORK_PATTERNS = [
   "supabase client is not configured",
 ];
 
-function isTransientNetworkError(message: string): boolean {
+const LEASE_MS = 60_000;
+
+function isTransientNetworkError(message: string, code?: string): boolean {
+  // Postgres/PostgREST error codes are reliable signals that the server
+  // processed the request and rejected it for a business reason.
+  if (code && /^[0-9A-Z]{5}$/.test(code)) return false;
   const msg = message.toLowerCase();
   return TRANSIENT_NETWORK_PATTERNS.some((pattern) => msg.includes(pattern));
 }
@@ -138,14 +143,6 @@ export class OfflineSyncEngine {
     payload: SyncPayload,
     idempotencyKey: string = crypto.randomUUID()
   ): Promise<SyncQueueItem> {
-    const existing = await this.db.syncQueue
-      .where("idempotencyKey")
-      .equals(idempotencyKey)
-      .first();
-    if (existing) {
-      return existing;
-    }
-
     const item: SyncQueueItem = {
       idempotencyKey,
       draftInvoiceNo: createDraftInvoiceNo(idempotencyKey),
@@ -158,11 +155,42 @@ export class OfflineSyncEngine {
       createdAt: Date.now(),
     };
 
-    const id = await this.db.syncQueue.add(item);
+    // Atomic check-and-insert so two tabs cannot enqueue the same key twice.
+    let insertedId: number | null = null;
+    await this.db.transaction("rw", this.db.syncQueue, async () => {
+      const existing = await this.db.syncQueue
+        .where("idempotencyKey")
+        .equals(idempotencyKey)
+        .first();
+      if (existing) return;
+      try {
+        const rawId = await this.db.syncQueue.add(item);
+        insertedId = typeof rawId === "number" ? rawId : Number(rawId);
+      } catch (err: unknown) {
+        if (
+          err instanceof Error &&
+          (err.name === "ConstraintError" ||
+            err.message.toLowerCase().includes("constraint"))
+        ) {
+          return;
+        }
+        throw err;
+      }
+    });
+
+    if (insertedId === null) {
+      const existing = await this.db.syncQueue
+        .where("idempotencyKey")
+        .equals(idempotencyKey)
+        .first();
+      if (existing) return existing;
+      throw new Error("Failed to enqueue offline operation");
+    }
+
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("vyapar:sync-enqueued"));
     }
-    return { ...item, id };
+    return { ...item, id: insertedId };
   }
 
   async getCounts(): Promise<{
@@ -170,9 +198,13 @@ export class OfflineSyncEngine {
     conflictCount: number;
     failedCount: number;
   }> {
-    const pendingCount = await this.db.syncQueue
+    const pendingOnly = await this.db.syncQueue
       .where("status")
       .equals("pending")
+      .count();
+    const syncing = await this.db.syncQueue
+      .where("status")
+      .equals("syncing")
       .count();
     const conflictCount = await this.db.syncQueue
       .where("status")
@@ -182,7 +214,73 @@ export class OfflineSyncEngine {
       .where("status")
       .equals("failed")
       .count();
-    return { pendingCount, conflictCount, failedCount };
+    return {
+      pendingCount: pendingOnly + syncing,
+      conflictCount,
+      failedCount,
+    };
+  }
+
+  /**
+   * Claims pending work (and stale leases from crashed tabs) atomically so
+   * concurrent tabs never process or reset each other's in-flight items.
+   */
+  private async claimItems(ownerId: string): Promise<SyncQueueItem[]> {
+    const now = Date.now();
+    const claimed: SyncQueueItem[] = [];
+    await this.db.transaction("rw", this.db.syncQueue, async () => {
+      const candidates = await this.db.syncQueue.toArray();
+      const claimable = candidates
+        .filter((item) => {
+          if (item.id === undefined) return false;
+          if (item.status === "pending") return true;
+          if (item.status !== "syncing") return false;
+          // Reclaim rows whose prior lease expired (or legacy rows with no lease).
+          return !item.leaseUntil || item.leaseUntil < now;
+        })
+        .sort((a, b) => a.createdAt - b.createdAt);
+
+      for (const item of claimable) {
+        if (item.id === undefined) continue;
+        await this.db.syncQueue.update(item.id, {
+          status: "syncing",
+          leaseOwner: ownerId,
+          leaseUntil: now + LEASE_MS,
+        });
+        claimed.push({
+          ...item,
+          status: "syncing",
+          leaseOwner: ownerId,
+          leaseUntil: now + LEASE_MS,
+        });
+      }
+    });
+    return claimed;
+  }
+
+  private async updateIfOwned(
+    item: SyncQueueItem,
+    ownerId: string,
+    changes: Partial<SyncQueueItem>
+  ): Promise<void> {
+    if (item.id === undefined) return;
+    await this.db.transaction("rw", this.db.syncQueue, async () => {
+      const current = await this.db.syncQueue.get(item.id as number);
+      if (!current || current.leaseOwner !== ownerId) return;
+      await this.db.syncQueue.update(item.id as number, changes);
+    });
+  }
+
+  private async deleteIfOwned(
+    item: SyncQueueItem,
+    ownerId: string
+  ): Promise<void> {
+    if (item.id === undefined) return;
+    await this.db.transaction("rw", this.db.syncQueue, async () => {
+      const current = await this.db.syncQueue.get(item.id as number);
+      if (!current || current.leaseOwner !== ownerId) return;
+      await this.db.syncQueue.delete(item.id as number);
+    });
   }
 
   async processQueue(executor: SyncExecutor): Promise<SyncSummary> {
@@ -204,17 +302,8 @@ export class OfflineSyncEngine {
     let failed = 0;
 
     try {
-      // Recover rows stranded in "syncing" by a prior crash/refresh so they
-      // become retryable again instead of remaining stuck forever.
-      await this.db.syncQueue
-        .where("status")
-        .equals("syncing")
-        .modify({ status: "pending" });
-
-      const pendingItems = await this.db.syncQueue
-        .where("status")
-        .equals("pending")
-        .sortBy("createdAt");
+      const ownerId = `tab-${crypto.randomUUID()}`;
+      const pendingItems = await this.claimItems(ownerId);
 
       for (const item of pendingItems) {
         if (item.id === undefined) {
@@ -222,11 +311,9 @@ export class OfflineSyncEngine {
         }
         processed += 1;
 
-        await this.db.syncQueue.update(item.id, { status: "syncing" });
-
         try {
           await executor(item);
-          await this.db.syncQueue.delete(item.id);
+          await this.deleteIfOwned(item, ownerId);
           synced += 1;
         } catch (err: unknown) {
           const { code, message } = extractErrorDetails(err);
@@ -235,12 +322,24 @@ export class OfflineSyncEngine {
           // pending without burning a retry and stop draining the queue until
           // the next online/enqueue trigger. Otherwise a single offline pass
           // over the whole queue would permanently fail every pending item.
-          if (isTransientNetworkError(message)) {
-            await this.db.syncQueue.update(item.id, {
+          if (isTransientNetworkError(message, code)) {
+            await this.updateIfOwned(item, ownerId, {
               status: "pending",
+              leaseOwner: null,
+              leaseUntil: null,
               errorCode: code,
               errorMessage: message,
             });
+            // Release any other rows claimed in this pass so they do not sit
+            // stranded in "syncing" until their lease expires.
+            for (const other of pendingItems) {
+              if (other.id === item.id) continue;
+              await this.updateIfOwned(other, ownerId, {
+                status: "pending",
+                leaseOwner: null,
+                leaseUntil: null,
+              });
+            }
             break;
           }
 
@@ -249,8 +348,10 @@ export class OfflineSyncEngine {
             Array.from(CONFLICT_ERROR_CODES).some((c) => message.includes(c));
 
           if (isConflict) {
-            await this.db.syncQueue.update(item.id, {
+            await this.updateIfOwned(item, ownerId, {
               status: "conflict",
+              leaseOwner: null,
+              leaseUntil: null,
               errorCode: code,
               errorMessage: message,
             });
@@ -264,8 +365,10 @@ export class OfflineSyncEngine {
               isPermanent || nextRetry >= this.maxRetries
                 ? "failed"
                 : "pending";
-            await this.db.syncQueue.update(item.id, {
+            await this.updateIfOwned(item, ownerId, {
               status: nextStatus,
+              leaseOwner: null,
+              leaseUntil: null,
               errorCode: code,
               errorMessage: message,
               retryCount: nextRetry,

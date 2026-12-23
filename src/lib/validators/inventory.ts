@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidIsoDate } from "@/lib/date/localDate";
 
 export const productSchema = z.object({
   name: z.string().trim().min(1, "Product name is required").max(150),
@@ -22,7 +23,10 @@ export const batchSchema = z.object({
   batch_no: z.string().trim().min(1, "Batch number is required").max(64),
   expiry_date: z
     .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Expiry date must be YYYY-MM-DD")
+    .refine(
+      (value) => isValidIsoDate(value),
+      "Expiry date must be a valid YYYY-MM-DD date"
+    )
     .nullable()
     .optional(),
   mrp: z.number().min(0),
@@ -32,22 +36,87 @@ export const batchSchema = z.object({
   is_active: z.boolean().default(true),
 });
 
-export const inventoryCsvRowSchema = z.object({
-  name: z.string().trim().min(1),
-  sku: z.string().trim().optional().default(""),
-  hsn_code: z.string().trim().optional().default(""),
-  gst_rate: z.coerce.number().min(0).max(100),
-  tax_mode: z.enum(["inclusive", "exclusive"]).default("exclusive"),
-  pack_unit: z.string().trim().min(1).default("PACK"),
-  loose_unit: z.string().trim().min(1).default("UNIT"),
-  conversion_factor: z.coerce.number().int().min(1).default(1),
-  batch_no: z.string().trim().min(1),
-  expiry_date: z.string().trim().optional().default(""),
-  mrp: z.coerce.number().min(0),
-  purchase_rate: z.coerce.number().min(0),
-  sale_rate: z.coerce.number().min(0),
-  qty_packs: z.coerce.number().int().min(0),
-});
+function requiredCsvNumber(message: string) {
+  return z.preprocess((raw) => {
+    if (raw === undefined || raw === null) return undefined;
+    const text = String(raw).trim().replace(/,/g, "");
+    return text === "" ? undefined : text;
+  }, z.coerce.number().finite(message));
+}
+
+function optionalCsvBoolean() {
+  return z.preprocess((raw) => {
+    if (raw === undefined || raw === null) return undefined;
+    const text = String(raw).trim().toLowerCase();
+    if (text === "") return undefined;
+    if (["true", "1", "yes", "y"].includes(text)) return true;
+    if (["false", "0", "no", "n"].includes(text)) return false;
+    return raw;
+  }, z.boolean());
+}
+
+export const inventoryCsvRowSchema = z
+  .object({
+    name: z.string().trim().min(1, "Product name is required"),
+    sku: z.string().trim().optional().default(""),
+    barcode: z.string().trim().optional().default(""),
+    hsn_code: z.string().trim().optional().default(""),
+    category: z.string().trim().optional().default(""),
+    salt_composition: z.string().trim().optional().default(""),
+    gst_rate: requiredCsvNumber("GST rate is required").pipe(
+      z.number().min(0, "GST rate must be >= 0").max(100, "GST rate must be <= 100")
+    ),
+    tax_mode: z
+      .preprocess(
+        (raw) => {
+          const text = String(raw ?? "").trim().toLowerCase();
+          return text === "" ? undefined : text;
+        },
+        z.enum(["inclusive", "exclusive"])
+      )
+      .default("exclusive"),
+    pack_unit: z.string().trim().min(1).default("PACK"),
+    loose_unit: z.string().trim().min(1).default("UNIT"),
+    conversion_factor: requiredCsvNumber("Conversion factor is required").pipe(
+      z.number().int("Conversion factor must be a whole number").min(1).max(10000)
+    ),
+    reorder_level_base: z.preprocess((raw) => {
+      const text = String(raw ?? "").trim().replace(/,/g, "");
+      return text === "" ? undefined : text;
+    }, z.coerce.number().int().min(0).default(0)),
+    is_public_catalog: optionalCsvBoolean().default(false),
+    batch_no: z.string().trim().min(1, "Batch number is required"),
+    expiry_date: z
+      .string()
+      .trim()
+      .optional()
+      .default("")
+      .refine(
+        (value) => value === "" || isValidIsoDate(value),
+        "Expiry date must be a valid YYYY-MM-DD date"
+      ),
+    mrp: requiredCsvNumber("MRP is required").pipe(z.number().min(0)),
+    purchase_rate: requiredCsvNumber("Purchase rate is required").pipe(
+      z.number().min(0)
+    ),
+    sale_rate: requiredCsvNumber("Sale rate is required").pipe(
+      z.number().min(0)
+    ),
+    qty_packs: requiredCsvNumber("qty_packs is required").pipe(
+      z.number().int("qty_packs must be a whole number").min(0).max(1000000)
+    ),
+    loose_qty_base: z.preprocess((raw) => {
+      const text = String(raw ?? "").trim().replace(/,/g, "");
+      return text === "" ? undefined : text;
+    }, z.coerce.number().int().min(0).max(1000000).default(0)),
+  })
+  .refine(
+    (row) => row.qty_packs * row.conversion_factor + row.loose_qty_base > 0,
+    {
+      message: "Stock quantity must be greater than zero",
+      path: ["qty_packs"],
+    }
+  );
 
 export type ProductInput = z.infer<typeof productSchema>;
 export type BatchInput = z.infer<typeof batchSchema>;

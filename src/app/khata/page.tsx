@@ -151,6 +151,7 @@ export default function KhataPage() {
         p_is_receipt: isReceipt,
         p_payment_mode: payMode,
         p_notes: payNotes.trim() || null,
+        p_idempotency_key: crypto.randomUUID(),
       });
 
       if (error) {

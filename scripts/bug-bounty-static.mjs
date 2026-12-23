@@ -219,4 +219,9 @@ console.log(`Static & Security Audit complete: ${findings.length} finding(s).`);
 for (const f of findings) {
   console.log(`[${f.severity}] (${f.layer}) ${f.file}:${f.line} — ${f.symptom}`);
 }
+const p0Count = findings.filter((f) => f.severity === "P0").length;
+if (p0Count > 0) {
+  console.error(`Static audit failed: ${p0Count} P0 finding(s) must be fixed.`);
+  process.exit(1);
+}
 process.exit(0);

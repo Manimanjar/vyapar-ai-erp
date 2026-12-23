@@ -5,6 +5,26 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-23
+
+### Added
+- **SQL Migration `0008_idempotency_rls_delivery_and_purchase_upgrades.sql`**: idempotency replay for sale invoices, purchase bills, party payments, and B2B orders; atomic `reserve_ai_scan` daily quota; `complete_delivery` RPC that posts collection ledger/party balance/invoice `amount_paid`; `create_sale_invoice` locks the idempotency key before sequence allocation and atomically marks `p_source_order_id` invoiced; `commit_purchase_bill` reuses products by barcode/SKU/name, persists reorder/catalog metadata, and allows free-only lines; RLS/immutability hardening, unique active delivery per invoice, salesman Khata ledger read, POD upload scoping.
+- **Tests**: loose barcode 12-char codes with legacy 8-char resolution, GSTR-1 free-qty + CSV formula neutralization, update downgrade protection.
+
+### Fixed
+- **Auth / Session**: membership lookup errors no longer bounce users to onboarding; request tokens prevent stale role races; offline cached session survives refresh failure; multi-shop switching; atomic onboarding via `create_shop_for_owner` with compensating cleanup fallback; role-specific landing routes; password `minLength` only on signup.
+- **PIN Lock / Update Flow**: lock state persists across reload/tabs, locks background DOM as inert, z-index above update prompt, 210k PBKDF2 iterations, PIN change/disable requires current PIN, admin-only security tab; **Update Now** probes server reachability before clearing caches and uses a unique cache-buster.
+- **PWA / Service Worker**: buildId-scoped caches, network-first navigations/RSC/JSON with offline fallback, precache of routes + Next static chunks, version.json/SW bypass.
+- **Offline Sync**: Dexie v2 lease-based queue claims, transient network failures release all claimed items back to pending; strict network detection; deterministic client UUIDs for replay-safe inserts; queued purchase/payment idempotency keys.
+- **Billing / Invoices**: per-line tax snapshots for offline totals, frozen submitted receipt snapshot, amount-due calculations on receipts/PDF/thermal/QR/WhatsApp, draft status handling, discount shown as inclusive (no double subtraction), thermal Unicode fallback and PDF overflow pagination.
+- **Inventory / Purchases / Validation**: CSV import rewrite (BOM, header validation, metadata, loose remainder stock, exact server bill total, stable per-chunk idempotency/resume), real calendar date validation, loose barcode Code-39 sanitization, scanner stream cleanup, safe purchase scan totals/AI date mapping, image EXIF orientation handling.
+- **Deliveries / Orders / Reports / Analytics**: delivery completion uses `complete_delivery` RPC with duplicate-assignment guard; field orders guard pending transitions and duplicate queued billing; backup exports `invoice_items` through invoice-id chunks; dashboard gross margin uses real invoice lines/batch cost; GSTR-1 HSN includes free qty and CSV formula injection is neutralized; `fetchAllRows` handles server-capped short pages.
+
+### Security
+- **Edge Functions**: SSRF DNS resolution + private/reserved IPv4/IPv6 blocking and standard HTTPS port enforcement in AI config and scan-bill; AI key retention/provider-change checks; scan quota reserved atomically and released on provider failure.
+- **Static Audit**: `scripts/bug-bounty-static.mjs` now exits non-zero on any P0 finding.
+- **Android CI**: version env exported; invalid deploy-supabase flags removed.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

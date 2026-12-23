@@ -173,7 +173,13 @@ export default function InventoryPage() {
 
   useBarcodeScanner({
     enabled:
-      !productModalOpen && !batchTarget && !csvModalOpen && !labelTarget,
+      !productModalOpen &&
+      !batchTarget &&
+      !csvModalOpen &&
+      !labelTarget &&
+      !supplierModalOpen &&
+      !searchScanOpen &&
+      !barcodeFieldScanOpen,
     onScan: handleBarcodeMatch,
   });
 

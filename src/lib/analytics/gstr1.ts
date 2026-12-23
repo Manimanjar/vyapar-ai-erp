@@ -102,7 +102,7 @@ export function buildGstr1Report(
       igst: new Decimal(0),
       total: new Decimal(0),
     };
-    cur.qty += it.qty_base;
+    cur.qty += it.qty_base + (it.free_qty_base ?? 0);
     cur.taxable = cur.taxable.plus(it.taxable_value);
     cur.cgst = cur.cgst.plus(it.cgst);
     cur.sgst = cur.sgst.plus(it.sgst);
@@ -138,10 +138,12 @@ export function buildGstr1Report(
 }
 
 function csvField(value: string): string {
-  if (/[",\r\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
+  // Neutralize spreadsheet formula injection before quoting.
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return value;
+  return safe;
 }
 
 function csvRow(fields: string[]): string {

@@ -23,15 +23,25 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
-    const normalized = normalizeError(error);
+    // Log details for diagnostics but do not expose raw internal errors to UI.
+    console.error("Application error boundary caught:", normalizeError(error).message);
     return {
       hasError: true,
-      message: normalized.message,
+      message: "An unexpected application error occurred.",
     };
   }
 
+  componentDidCatch(error: unknown): void {
+    console.error("Application error:", normalizeError(error).message);
+  }
+
   private handleReset = (): void => {
-    this.setState({ hasError: false, message: "" });
+    // A full reload is the only reliable way to remount the failed tree.
+    if (typeof window !== "undefined") {
+      window.location.reload();
+    } else {
+      this.setState({ hasError: false, message: "" });
+    }
   };
 
   render(): React.ReactNode {

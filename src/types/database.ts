@@ -12,7 +12,13 @@ export type PartyType = "customer" | "supplier" | "both";
 
 export type PaymentMode = "cash" | "upi" | "card" | "credit" | "split";
 
-export type InvoiceStatus = "posted" | "voided";
+export type InvoiceStatus =
+  | "posted"
+  | "voided"
+  | "pending"
+  | "syncing"
+  | "conflict"
+  | "failed";
 
 export type OrderStatus = "pending" | "approved" | "invoiced" | "cancelled";
 
@@ -269,6 +275,12 @@ export interface CreateSaleInvoiceItemInput {
   free_qty_base?: number;
   unit_rate_base: number;
   discount_percent?: number;
+  /** Offline snapshot fields: ignored by the RPC, used for exact local totals. */
+  gst_rate?: number;
+  tax_mode?: TaxMode;
+  product_name?: string;
+  hsn_code?: string | null;
+  shop_state_code?: string;
 }
 
 export interface CreateSaleInvoiceParams {
@@ -287,6 +299,7 @@ export interface CreateSaleInvoiceParams {
   p_bill_discount_type?: "percent" | "flat" | null;
   p_bill_discount_value?: number;
   p_items: CreateSaleInvoiceItemInput[];
+  p_source_order_id?: string | null;
 }
 
 export interface CreateSaleInvoiceResult {
@@ -338,6 +351,7 @@ export interface CommitPurchaseBillParams {
   p_bill_no: string;
   p_bill_total: number;
   p_items: CommitPurchaseBillItemInput[];
+  p_idempotency_key?: string | null;
 }
 
 export interface CommitPurchaseBillResult {
@@ -352,6 +366,7 @@ export interface RecordPartyPaymentParams {
   p_is_receipt: boolean;
   p_payment_mode: PaymentMode;
   p_notes: string | null;
+  p_idempotency_key?: string | null;
 }
 
 export interface RecordPartyPaymentResult {

@@ -31,6 +31,31 @@ export function getLocalVersion(): LocalVersion {
  * Pure comparison used by the client and unit tests. A missing/invalid remote
  * payload never triggers an update prompt.
  */
+function parseVersionParts(version: string): number[] {
+  return version
+    .replace(/^v/i, "")
+    .split(".")
+    .map((part) => {
+      const numeric = parseInt(part.replace(/[^0-9].*$/, ""), 10);
+      return Number.isFinite(numeric) ? numeric : 0;
+    });
+}
+
+/**
+ * Compare dotted semantic versions. Returns >0 when a is newer than b.
+ */
+export function compareVersions(a: string, b: string): number {
+  const left = parseVersionParts(a);
+  const right = parseVersionParts(b);
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i += 1) {
+    const l = left[i] ?? 0;
+    const r = right[i] ?? 0;
+    if (l !== r) return l - r;
+  }
+  return 0;
+}
+
 export function isUpdateAvailable(
   local: LocalVersion,
   remote: unknown
@@ -42,7 +67,12 @@ export function isUpdateAvailable(
   const buildId =
     typeof candidate.buildId === "string" ? candidate.buildId.trim() : "";
   if (!version || !buildId) return false;
-  return version !== local.version.trim() || buildId !== local.buildId.trim();
+  // Only newer versions (or a different build of the same version) should
+  // prompt; a stale CDN/cached remote payload must never trigger a downgrade.
+  const versionComparison = compareVersions(version, local.version.trim());
+  if (versionComparison < 0) return false;
+  if (versionComparison > 0) return true;
+  return buildId !== local.buildId.trim();
 }
 
 export function parseVersionInfo(payload: unknown): VersionInfo | null {

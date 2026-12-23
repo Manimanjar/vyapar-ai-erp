@@ -41,38 +41,111 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function isPrivateOrBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (
-    host === "localhost" ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal")
-  ) {
+function isBlockedIpv4(host: string): boolean {
+  const match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!match) return false;
+  const parts = match.slice(1).map(Number);
+  if (parts.some((part) => !Number.isFinite(part) || part < 0 || part > 255)) {
     return true;
   }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0) return true;
+  if (a === 198 && (b === 18 || b === 19 || b === 51)) return true;
+  if (a === 203 && b === 0) return true;
+  if (a >= 224) return true;
+  return false;
+}
 
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [, aStr, bStr] = ipv4Match;
-    const a = Number(aStr);
-    const b = Number(bStr);
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
+function isBlockedIpv6(rawHost: string): boolean {
+  const host = rawHost.toLowerCase();
+  if (!host.includes(":")) return false;
+  if (host === "::" || host === "::1" || host === "0:0:0:0:0:0:0:1") {
+    return true;
+  }
+  const mappedDotted = host.match(/::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mappedDotted) return isBlockedIpv4(mappedDotted[1]);
+  if (host.startsWith("::ffff:")) return true;
+  const firstHextet = host.split(":")[0];
+  if (firstHextet) {
+    const value = parseInt(firstHextet, 16);
+    if (Number.isFinite(value)) {
+      if ((value & 0xfe00) === 0xfc00) return true;
+      if ((value & 0xffc0) === 0xfe80) return true;
+      if ((value & 0xff00) === 0xff00) return true;
+      if (value === 0x2001 && host.startsWith("2001:db8:")) return true;
+      if (host.startsWith("64:ff9b:")) return true;
+    }
   }
   return false;
 }
 
-function validateBaseUrl(rawUrl: string): string {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "https:") {
-    throw new Error("INVALID_BASE_URL");
+function isBlockedHostLiteral(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".localdomain")
+  ) {
+    return true;
   }
-  if (isPrivateOrBlockedHost(parsed.hostname)) {
-    throw new Error("SSRF_BLOCKED");
+  return isBlockedIpv4(host) || isBlockedIpv6(host);
+}
+
+function isIpLiteralHost(host: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":");
+}
+
+async function validateBaseUrl(rawUrl: string): Promise<string> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("INVALID_BASE_URL: Malformed URL");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error("INVALID_BASE_URL: baseUrl must use https://");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("INVALID_BASE_URL: credentials are not allowed");
+  }
+  if (parsed.port && parsed.port !== "443") {
+    throw new Error("INVALID_BASE_URL: only standard HTTPS port is allowed");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isBlockedHostLiteral(host)) {
+    throw new Error("SSRF_BLOCKED: Private or loopback host is not allowed");
+  }
+  if (
+    !isIpLiteralHost(host) &&
+    typeof Deno !== "undefined" &&
+    typeof Deno.resolveDns === "function"
+  ) {
+    let resolved: string[] = [];
+    try {
+      const [aRecords, aaaaRecords] = await Promise.all([
+        Deno.resolveDns(host, "A").catch(() => [] as string[]),
+        Deno.resolveDns(host, "AAAA").catch(() => [] as string[]),
+      ]);
+      resolved = [...aRecords, ...aaaaRecords];
+    } catch {
+      resolved = [];
+    }
+    if (resolved.length === 0) {
+      throw new Error("INVALID_BASE_URL: host could not be resolved");
+    }
+    for (const address of resolved) {
+      if (isBlockedHostLiteral(address)) {
+        throw new Error("SSRF_BLOCKED: Host resolves to a private address");
+      }
+    }
   }
   return parsed.toString().replace(/\/$/, "");
 }
@@ -231,36 +304,36 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ error: "Forbidden" }, 403);
   }
 
-  // Daily rate limit check
-  const { data: shopRow } = await adminClient
-    .from("shops")
-    .select("daily_ai_scan_limit")
-    .eq("id", shopId)
-    .maybeSingle();
-
-  const dailyLimit =
-    typeof shopRow?.daily_ai_scan_limit === "number"
-      ? shopRow.daily_ai_scan_limit
-      : 20;
-
-  const startOfDay = new Date();
-  startOfDay.setUTCHours(0, 0, 0, 0);
-
-  const { count: todayCount } = await adminClient
-    .from("ai_scan_logs")
-    .select("id", { count: "exact", head: true })
-    .eq("shop_id", shopId)
-    .gte("created_at", startOfDay.toISOString());
-
-  if ((todayCount ?? 0) >= dailyLimit) {
+  // Atomic quota reservation: locks the shop row, counts today's UTC scans
+  // and inserts the log in one transaction so parallel requests cannot race
+  // past daily_ai_scan_limit.
+  const { data: quotaData, error: quotaError } = await adminClient.rpc(
+    "reserve_ai_scan",
+    { p_shop_id: shopId, p_user_id: user.id }
+  );
+  if (quotaError) {
+    return jsonResponse({ error: "Could not reserve AI scan quota" }, 500);
+  }
+  const quota = (quotaData ?? {}) as {
+    allowed?: boolean;
+    used?: number;
+    limit?: number;
+    log_id?: string;
+  };
+  if (!quota.allowed) {
     return jsonResponse(
       {
         error: "DAILY_SCAN_LIMIT_REACHED",
-        message: `Daily AI scan limit (${dailyLimit}) reached for this shop.`,
+        message: `Daily AI scan limit (${quota.limit ?? 0}) reached for this shop.`,
       },
       429
     );
   }
+  const scanLogId = typeof quota.log_id === "string" ? quota.log_id : null;
+  const releaseReservation = async () => {
+    if (!scanLogId) return;
+    await adminClient.from("ai_scan_logs").delete().eq("id", scanLogId);
+  };
 
   // Resolve BYOK or fallback AI config
   const { data: aiSettings } = await adminClient
@@ -277,6 +350,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (aiSettings?.encrypted_api_key && aiSettings?.iv) {
     const encSecret = Deno.env.get("APP_ENCRYPTION_KEY");
     if (!encSecret) {
+      await releaseReservation();
       return jsonResponse({ error: "Encryption secret unavailable" }, 500);
     }
     try {
@@ -286,23 +360,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
         encSecret
       );
       if (aiSettings.base_url) {
-        baseUrl = validateBaseUrl(aiSettings.base_url);
+        baseUrl = await validateBaseUrl(aiSettings.base_url);
       }
       if (aiSettings.model) {
         model = aiSettings.model;
       }
     } catch {
+      await releaseReservation();
       return jsonResponse({ error: "INVALID_AI_CONFIG" }, 400);
     }
   } else {
     try {
-      baseUrl = validateBaseUrl(baseUrl);
+      baseUrl = await validateBaseUrl(baseUrl);
     } catch {
+      await releaseReservation();
       return jsonResponse({ error: "INVALID_DEFAULT_BASE_URL" }, 500);
     }
   }
 
   if (!apiKey) {
+    await releaseReservation();
     return jsonResponse(
       {
         error: "MISSING_AI_KEY",
@@ -346,6 +423,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   });
 
   if (!visionRes.ok) {
+    await releaseReservation();
     return jsonResponse(
       {
         error: "AI_PROVIDER_ERROR",
@@ -369,6 +447,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   try {
     parsedJson = JSON.parse(cleaned);
   } catch {
+    await releaseReservation();
     return jsonResponse(
       {
         error: "INVALID_AI_RESPONSE",
@@ -377,10 +456,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
       502
     );
   }
-
-  await adminClient
-    .from("ai_scan_logs")
-    .insert({ shop_id: shopId, user_id: user.id });
 
   return jsonResponse(sanitizeBillResult(parsedJson), 200);
 });

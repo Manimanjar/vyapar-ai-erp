@@ -106,6 +106,7 @@ export function BarcodeScannerModal({
     let handled = false;
 
     const start = async () => {
+      let localInstance: Html5Qrcode | null = null;
       try {
         const available = await Html5Qrcode.getCameras();
         if (cancelled) return;
@@ -117,13 +118,23 @@ export function BarcodeScannerModal({
         }
         setCameras(available);
         const chosen = available[cameraIndex % available.length] ?? available[0];
-        const instance = new Html5Qrcode(readerId, {
+        localInstance = new Html5Qrcode(readerId, {
           formatsToSupport: SUPPORTED_FORMATS,
           verbose: false,
         });
-        scannerRef.current = instance;
+        // If the modal closed while getCameras() was resolving, do not attach
+        // the instance (an orphaned stream would break the next open).
+        if (cancelled) {
+          try {
+            localInstance.clear();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        scannerRef.current = localInstance;
 
-        await instance.start(
+        await localInstance.start(
           chosen.id,
           { fps: 12, qrbox: { width: 250, height: 150 } },
           (decodedText) => {
@@ -138,14 +149,39 @@ export function BarcodeScannerModal({
           }
         );
 
+        if (cancelled) {
+          // Closed while the camera was starting: release the track and
+          // detach so the next open can acquire the camera cleanly.
+          if (scannerRef.current === localInstance) {
+            scannerRef.current = null;
+          }
+          try {
+            if (localInstance.isScanning) await localInstance.stop();
+            localInstance.clear();
+          } catch {
+            // ignore cleanup errors
+          }
+          return;
+        }
+
         try {
-          const capabilities = instance.getRunningTrackCameraCapabilities();
+          const capabilities =
+            localInstance.getRunningTrackCameraCapabilities();
           const torch = capabilities.torchFeature();
           setTorchSupported(torch.isSupported());
         } catch {
           setTorchSupported(false);
         }
       } catch (err) {
+        if (localInstance && scannerRef.current === localInstance) {
+          scannerRef.current = null;
+          try {
+            if (localInstance.isScanning) await localInstance.stop();
+            localInstance.clear();
+          } catch {
+            // ignore cleanup errors
+          }
+        }
         if (!cancelled) {
           setError(
             err instanceof Error

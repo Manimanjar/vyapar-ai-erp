@@ -101,6 +101,20 @@ export default function DeliveriesPage() {
 
     setAssigning(true);
     try {
+      const { data: existingActive } = await supabase
+        .from("deliveries")
+        .select("id, status")
+        .eq("shop_id", shop.id)
+        .eq("invoice_id", assignInvoiceId)
+        .in("status", ["assigned", "out_for_delivery", "delivered"])
+        .maybeSingle();
+      if (existingActive) {
+        pushToast(
+          "error",
+          "This invoice already has an active or completed delivery."
+        );
+        return;
+      }
       const { error } = await supabase.from("deliveries").insert({
         shop_id: shop.id,
         invoice_id: assignInvoiceId,
@@ -214,23 +228,21 @@ export default function DeliveriesPage() {
 
     setUpdatingDeliveryId(deliveryId);
     try {
-      const updatePayload =
-        status === "delivered"
-          ? {
-              status,
-              amount_collected: collected,
-              collection_mode: collectionMode,
-              pod_photo_url: podPhotoUrl,
-              pod_signature_data: signatureData,
-              updated_at: new Date().toISOString(),
-            }
-          : { status, updated_at: new Date().toISOString() };
+      if (status === "delivered" && collected === 0) {
+        // A zero-collection delivery is valid only when the invoice is already
+        // fully paid; complete_delivery validates the balance due server-side.
+      }
 
-      const { error } = await supabase
-        .from("deliveries")
-        .update(updatePayload)
-        .eq("id", deliveryId)
-        .eq("shop_id", shop.id);
+      const { error } = await supabase.rpc("complete_delivery", {
+        p_shop_id: shop.id,
+        p_delivery_id: deliveryId,
+        p_status: status,
+        p_amount_collected: status === "delivered" ? collected : 0,
+        p_collection_mode:
+          status === "delivered" && collected > 0 ? collectionMode : null,
+        p_pod_photo_url: status === "delivered" ? podPhotoUrl : null,
+        p_pod_signature_data: status === "delivered" ? signatureData : null,
+      });
 
       if (error) {
         pushToast("error", error.message);

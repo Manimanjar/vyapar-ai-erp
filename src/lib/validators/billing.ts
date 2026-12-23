@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { GSTIN_REGEX, INDIAN_STATE_CODE_REGEX } from "@/lib/validators/shop";
+import { isValidIsoDate } from "@/lib/date/localDate";
 
 export const invoiceLineInputSchema = z.object({
   product_id: z.string().uuid(),
@@ -29,14 +30,19 @@ export const createInvoicePayloadSchema = z.object({
     .regex(INDIAN_STATE_CODE_REGEX, "Invalid state code")
     .nullable()
     .optional(),
-  invoice_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  invoice_date: z
+    .string()
+    .refine((value) => isValidIsoDate(value), "Invoice date must be a valid date"),
   fy_code: z.string().regex(/^\d{2}-\d{2}$/),
   payment_mode: z.enum(["cash", "upi", "card", "credit", "split"]),
-  amount_paid: z.number().min(0),
+  amount_paid: z.number().min(0).max(9999999999),
   round_off: z.number().min(-1).max(1).default(0),
+  bill_discount_type: z.enum(["percent", "flat"]).nullable().optional(),
+  bill_discount_value: z.number().min(0).max(9999999999).optional(),
   items: z
     .array(invoiceLineInputSchema)
-    .min(1, "Invoice must include at least one item"),
+    .min(1, "Invoice must include at least one item")
+    .max(200, "Invoice cannot contain more than 200 line items"),
 });
 
 export const creditNotePayloadSchema = z.object({

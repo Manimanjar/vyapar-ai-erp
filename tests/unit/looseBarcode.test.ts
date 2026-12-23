@@ -22,7 +22,7 @@ const products = [
 describe("loose item barcodes", () => {
   it("generates a stable Code-39-safe code from the product id", () => {
     expect(buildLooseProductCode("660e8400-e29b-41d4-a716-446655440000")).toBe(
-      "VY660E8400"
+      "VY660E8400E29B"
     );
     expect(buildLooseProductCode("")).toBe("VYPRODUCT");
   });
@@ -37,13 +37,16 @@ describe("loose item barcodes", () => {
     expect(resolveProductByBarcode(products, "vy660e8400")?.id).toBe(
       products[1].id
     );
+    expect(resolveProductByBarcode(products, "vy660e8400e29b")?.id).toBe(
+      products[1].id
+    );
     expect(resolveProductByBarcode(products, "UNKNOWN")).toBeNull();
     expect(resolveProductByBarcode(products, "   ")).toBeNull();
   });
 
   it("uses manufacturer barcode when present, else generated loose code", () => {
     expect(getLabelBarcodeValue(products[0])).toBe("8901234567890");
-    expect(getLabelBarcodeValue(products[1])).toBe("VY660E8400");
+    expect(getLabelBarcodeValue(products[1])).toBe("VY660E8400E29B");
   });
 
   it("encodes a printable Code-39 barcode with start/stop guards", () => {

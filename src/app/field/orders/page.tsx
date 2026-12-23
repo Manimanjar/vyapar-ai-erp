@@ -26,6 +26,7 @@ import {
 } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { calculateInvoiceTotals, toSafeNonNegativeInt } from "@/lib/math/gstEngine";
+import { offlineDb } from "@/lib/offline/db";
 import { syncEngine } from "@/lib/offline/syncEngine";
 import { salesOrderSchema } from "@/lib/validators/field";
 import {
@@ -242,21 +243,69 @@ export default function FieldOrdersPage() {
   const handleOrderStatus = async (orderId: string, status: OrderStatus) => {
     const supabase = getSupabaseClient();
     if (!supabase || !shop) return;
-    const { error } = await supabase
+    if (status !== "approved" && status !== "cancelled") {
+      pushToast("error", "Only pending orders can be approved or cancelled here.");
+      return;
+    }
+    const isOnline =
+      typeof navigator === "undefined" ? true : navigator.onLine !== false;
+    if (!isOnline) {
+      pushToast(
+        "error",
+        "Connect to the internet to approve or cancel a field order."
+      );
+      return;
+    }
+    // Guard the transition so two devices cannot approve and cancel the same
+    // order, or touch an order that has already been invoiced.
+    const { data, error } = await supabase
       .from("sales_orders")
       .update({ status })
       .eq("id", orderId)
-      .eq("shop_id", shop.id);
+      .eq("shop_id", shop.id)
+      .eq("status", "pending")
+      .select("id");
     if (error) {
       pushToast("error", error.message);
+      return;
+    }
+    if (!data || data.length === 0) {
+      pushToast(
+        "error",
+        "This order was already updated or invoiced. Refresh and try again."
+      );
+      await loadData();
       return;
     }
     await loadData();
     pushToast("success", `Order marked ${status}.`);
   };
 
-  const handleConvertToBill = (order: SalesOrder) => {
+  const handleConvertToBill = async (order: SalesOrder) => {
     if (typeof window === "undefined") return;
+    if (order.status !== "pending" && order.status !== "approved") {
+      pushToast("error", "Only pending or approved orders can be billed.");
+      return;
+    }
+    try {
+      const queued = await offlineDb.syncQueue
+        .where("operationType")
+        .equals("create_sale_invoice")
+        .toArray();
+      const alreadyQueued = queued.some((q) => {
+        const payload = q.payload as { p_source_order_id?: string | null };
+        return payload.p_source_order_id === order.id;
+      });
+      if (alreadyQueued) {
+        pushToast(
+          "error",
+          "This order already has a queued invoice. Sync it before billing again."
+        );
+        return;
+      }
+    } catch {
+      // IndexedDB unavailable: continue with the server-side guard.
+    }
     window.sessionStorage.setItem(
       "vyapar_pending_order_draft",
       JSON.stringify({

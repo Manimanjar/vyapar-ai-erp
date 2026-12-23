@@ -15,9 +15,9 @@ import { AppShell } from "@/components/layout/AppShell";
 import { Badge, Card } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { toLocalDateIso, localDaysAgoIso } from "@/lib/date/localDate";
-import { fetchAllRows, type RangeQuery } from "@/lib/supabase/fetchAll";
+import { chunkArray, fetchAllRows, type RangeQuery } from "@/lib/supabase/fetchAll";
 import { getSupabaseClient } from "@/lib/supabase/client";
-import type { AuditLog, Batch, Invoice } from "@/types/database";
+import type { AuditLog, Batch, Invoice, InvoiceItem } from "@/types/database";
 
 interface DaySale {
   label: string;
@@ -135,8 +135,46 @@ export default function DashboardPage() {
       }
     }
 
+    // Estimate gross margin from actual invoice lines and batch purchase cost
+    // over the visible 7-day window instead of a hard-coded percentage.
+    let grossMargin = new Decimal(0);
+    try {
+      const lineItems: InvoiceItem[] = [];
+      for (const idChunk of chunkArray(
+        invoices.map((inv) => inv.id),
+        100
+      )) {
+        const rows = await fetchAllRows<InvoiceItem>(
+          () =>
+            supabase
+              .from("invoice_items")
+              .select("*")
+              .in("invoice_id", idChunk)
+              .order("id", { ascending: true }) as unknown as RangeQuery<InvoiceItem>
+        );
+        lineItems.push(...rows);
+      }
+      const batchCostById = new Map<string, number>();
+      for (const b of batches) {
+        batchCostById.set(b.id, b.purchase_rate);
+      }
+      for (const line of lineItems) {
+        const revenue = new Decimal(line.taxable_value ?? 0);
+        const costRate = line.batch_id
+          ? batchCostById.get(line.batch_id)
+          : undefined;
+        const qty = Math.max(
+          0,
+          Number(line.qty_base || 0) + Number(line.free_qty_base || 0)
+        );
+        const cogs = costRate ? new Decimal(costRate).times(qty) : new Decimal(0);
+        grossMargin = grossMargin.plus(revenue.minus(cogs));
+      }
+    } catch {
+      grossMargin = new Decimal(0);
+    }
     setTodaySales(tSales.toFixed(2));
-    setEstProfit(tSales.times(0.18).toFixed(2));
+    setEstProfit(grossMargin.toFixed(2));
     setModeSplit({
       cash: cash.toFixed(2),
       upi: upi.toFixed(2),

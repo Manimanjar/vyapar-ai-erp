@@ -1,9 +1,11 @@
 const PIN_STORAGE_KEY = "vyapar_pin_config";
 const PIN_FAILURE_KEY = "vyapar_pin_failures";
+const PIN_LOCKED_KEY = "vyapar_pin_locked";
+const PIN_LAST_ACTIVE_KEY = "vyapar_pin_last_active";
 
 export const PIN_MAX_ATTEMPTS = 5;
 export const PIN_LOCKOUT_MS = 30_000;
-const PBKDF2_ITERATIONS = 120_000;
+const PBKDF2_ITERATIONS = 210_000;
 
 export interface StoredPinConfig {
   salt: string;
@@ -159,6 +161,53 @@ async function writePinConfig(pin: string, idleMinutes: number): Promise<void> {
   window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(config));
 }
 
+export function getPinLastActiveAt(): number {
+  if (typeof window === "undefined") return 0;
+  const raw = window.localStorage.getItem(PIN_LAST_ACTIVE_KEY);
+  const parsed = raw ? Number(raw) : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export function markPinActive(now: number = Date.now()): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PIN_LAST_ACTIVE_KEY, String(now));
+  } catch {
+    // Storage may be unavailable (private mode/quota).
+  }
+}
+
+/** Persists the locked state so reload/new tabs cannot bypass the lock. */
+export function setPinLockedPersisted(locked: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (locked) {
+      window.localStorage.setItem(PIN_LOCKED_KEY, "1");
+    } else {
+      window.localStorage.removeItem(PIN_LOCKED_KEY);
+      markPinActive();
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export function isPinLockedPersisted(idleMinutes = 5): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (window.localStorage.getItem(PIN_LOCKED_KEY) === "1") return true;
+    const lastActive = getPinLastActiveAt();
+    if (lastActive <= 0) return false;
+    const idleMs =
+      Math.max(1, Math.min(120, Math.floor(idleMinutes || 5))) * 60 * 1000;
+    return Date.now() - lastActive >= idleMs;
+  } catch {
+    return false;
+  }
+}
+
+export const PIN_LOCK_STORAGE_KEY = PIN_LOCKED_KEY;
+
 export async function setPinLock(
   pin: string,
   idleMinutes = 5
@@ -168,6 +217,8 @@ export async function setPinLock(
   }
   await writePinConfig(pin, idleMinutes);
   resetPinFailures();
+  setPinLockedPersisted(false);
+  markPinActive();
 }
 
 export async function verifyPinLock(pin: string): Promise<boolean> {
@@ -205,5 +256,7 @@ export function clearPinLock(): void {
   if (typeof window !== "undefined") {
     window.localStorage.removeItem(PIN_STORAGE_KEY);
     window.localStorage.removeItem(PIN_FAILURE_KEY);
+    window.localStorage.removeItem(PIN_LOCKED_KEY);
+    window.localStorage.removeItem(PIN_LAST_ACTIVE_KEY);
   }
 }
