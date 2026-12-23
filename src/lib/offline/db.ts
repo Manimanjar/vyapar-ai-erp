@@ -55,6 +55,8 @@ export interface CreatePartyPayload {
 export interface SalesOrderQueuePayload extends SalesOrderInput {
   /** Client-generated UUID so retries reconcile the same row. */
   order_id?: string;
+  /** Creator attribution; RLS enforces null or the signed-in user. */
+  created_by?: string | null;
 }
 
 export type SyncPayload =

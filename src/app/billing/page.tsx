@@ -180,6 +180,7 @@ export default function BillingPage() {
     []
   );
   const [selectedPartyId, setSelectedPartyId] = useState("");
+  const [walkInCustomerName, setWalkInCustomerName] = useState("");
   const [paymentMode, setPaymentMode] = useState<PaymentMode>("cash");
   const [billDiscountType, setBillDiscountType] =
     useState<BillDiscountType>("percent");
@@ -343,20 +344,38 @@ export default function BillingPage() {
       if (draft.sourceOrderId) {
         setSourceOrderId(draft.sourceOrderId);
       }
-      if (draft.partyId) {
+      if (draft.partyId && parties.some((p) => p.id === draft.partyId)) {
         setSelectedPartyId(draft.partyId);
+        setWalkInCustomerName("");
+      } else if (
+        typeof draft.customerName === "string" &&
+        draft.customerName.trim()
+      ) {
+        // Field orders for walk-in customers carry only a name; keep it so
+        // the invoice snapshot reflects who the salesman actually visited.
+        setWalkInCustomerName(draft.customerName.trim().slice(0, 150));
       }
+      let missingItems = 0;
       for (const item of draft.items ?? []) {
         const match = inventory.find((i) => i.product.id === item.product_id);
         if (match) {
           addProductToCart(match, item.qty_base);
+        } else {
+          missingItems += 1;
         }
       }
-      pushToast("info", "Loaded order items into POS billing cart.");
+      if (missingItems > 0) {
+        pushToast(
+          "error",
+          `${missingItems} order item(s) were not found in inventory and could not be added.`
+        );
+      } else {
+        pushToast("info", "Loaded order items into POS billing cart.");
+      }
     } catch {
       window.sessionStorage.removeItem("vyapar_pending_order_draft");
     }
-  }, [inventory, addProductToCart, pushToast]);
+  }, [inventory, parties, addProductToCart, pushToast]);
 
   const handleBarcodeScan = useCallback(
     (rawCode: string) => {
@@ -622,7 +641,8 @@ export default function BillingPage() {
     const invoiceDate = toLocalDateIso(today);
     const fyCode = getIndianFYCode(today);
     const shopState = shop.state_code ?? "27";
-    const partyName = selectedParty?.name ?? "Walk-in Cash";
+    const partyName =
+      selectedParty?.name ?? (walkInCustomerName.trim() || "Walk-in Cash");
     const amountPaidNumber = Number(amountPaidDec.toFixed(2));
 
     // Freeze everything needed for printing/sharing BEFORE the async call so
@@ -745,6 +765,7 @@ export default function BillingPage() {
   const handleNewBill = () => {
     setCart([]);
     setSelectedPartyId("");
+    setWalkInCustomerName("");
     setPaymentMode("cash");
     setAmountPaidInput("");
     setSplitCash("0");
@@ -991,7 +1012,10 @@ export default function BillingPage() {
                     <Select
                       label="Customer"
                       value={selectedPartyId}
-                      onChange={(e) => setSelectedPartyId(e.target.value)}
+                      onChange={(e) => {
+                        setSelectedPartyId(e.target.value);
+                        if (e.target.value) setWalkInCustomerName("");
+                      }}
                       options={[
                         { value: "", label: "Walk-in Cash Customer" },
                         ...parties.map((p) => ({
@@ -1010,6 +1034,16 @@ export default function BillingPage() {
                     + New
                   </Button>
                 </div>
+
+                {!selectedPartyId ? (
+                  <Input
+                    label="Walk-in Customer Name (optional)"
+                    value={walkInCustomerName}
+                    onChange={(e) => setWalkInCustomerName(e.target.value)}
+                    maxLength={150}
+                    placeholder="Walk-in Cash"
+                  />
+                ) : null}
 
                 {creditLimitExceeded ? (
                   <Badge tone="rose">
@@ -1387,6 +1421,7 @@ export default function BillingPage() {
             onCreated={(party) => {
               setParties((prev) => [...prev, party]);
               setSelectedPartyId(party.id);
+              setWalkInCustomerName("");
               pushToast("success", `Customer ${party.name} added.`);
             }}
           />

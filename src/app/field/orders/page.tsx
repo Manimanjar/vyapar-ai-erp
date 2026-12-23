@@ -43,7 +43,7 @@ import type { OrderStatus, Party, SalesOrder } from "@/types/database";
 
 export default function FieldOrdersPage() {
   const router = useRouter();
-  const { shop, roleAssignment } = useAuth();
+  const { shop, roleAssignment, user } = useAuth();
   const isOwnerOrAdmin =
     roleAssignment?.role === "owner" || roleAssignment?.role === "admin";
 
@@ -217,6 +217,7 @@ export default function FieldOrdersPage() {
           status: "pending",
           gps_lat: order.gps_lat ?? null,
           gps_lng: order.gps_lng ?? null,
+          created_by: user?.id ?? null,
         });
         if (error) {
           pushToast("error", error.message);
@@ -227,6 +228,7 @@ export default function FieldOrdersPage() {
         await syncEngine.enqueue("sales_order", {
           ...order,
           estimated_total: estimatedTotal,
+          created_by: user?.id ?? null,
         });
         pushToast("info", "Offline: Field order queued for sync.");
       }
@@ -243,6 +245,10 @@ export default function FieldOrdersPage() {
   const handleOrderStatus = async (orderId: string, status: OrderStatus) => {
     const supabase = getSupabaseClient();
     if (!supabase || !shop) return;
+    if (!isOwnerOrAdmin) {
+      pushToast("error", "Only owners or admins can approve or cancel orders.");
+      return;
+    }
     if (status !== "approved" && status !== "cancelled") {
       pushToast("error", "Only pending orders can be approved or cancelled here.");
       return;
@@ -526,7 +532,7 @@ export default function FieldOrdersPage() {
                     }
                   >
                     <div className="flex flex-wrap justify-end gap-2">
-                      {ord.status === "pending" ? (
+                      {ord.status === "pending" && isOwnerOrAdmin ? (
                         <>
                           <Button
                             type="button"

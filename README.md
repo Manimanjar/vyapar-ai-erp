@@ -57,6 +57,7 @@
 2. Deploy Edge Functions (`manage-ai-config`, `scan-bill`) and set Edge Secret:
    - `APP_ENCRYPTION_KEY`: strong random 32+ char secret for AES-GCM BYOK encryption.
    - Optional fallback secrets: `DEFAULT_AI_VISION_API_KEY`, `DEFAULT_AI_VISION_BASE_URL`, `DEFAULT_AI_VISION_MODEL`.
+   - AI outbound hosts are strictly allowlisted (Gemini, OpenRouter, Groq). To use a custom OpenAI-compatible host, set `ALLOWED_AI_BASE_HOSTS` (comma-separated hostnames, e.g. `llm.example.com`) or per-provider `ALLOWED_AI_HOSTS_CUSTOM` on the Edge Functions.
 
 ### 2. BYOK AI Key Setup (₹0 Free Tier)
 - In **Settings → AI Config**, choose **Google AI Studio / Gemini Free** (`gemini-2.5-flash`) or **OpenRouter Free**, paste your free API key, and click **Save AI Configuration**.

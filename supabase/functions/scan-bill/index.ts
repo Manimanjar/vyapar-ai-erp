@@ -12,6 +12,44 @@ const DEFAULT_BASE_URL =
   "https://generativelanguage.googleapis.com/v1beta/openai";
 const DEFAULT_MODEL = "gemini-2.5-flash";
 
+const BUILTIN_PROVIDER_HOSTS: Record<string, string[]> = {
+  gemini: ["generativelanguage.googleapis.com"],
+  openrouter: ["openrouter.ai"],
+  groq: ["api.groq.com"],
+};
+
+const PROVIDER_DEFAULT_BASE_URLS: Record<string, string> = {
+  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+  openrouter: "https://openrouter.ai/api/v1",
+  groq: "https://api.groq.com/openai/v1",
+};
+
+function envHostList(name: string): string[] {
+  return (Deno.env.get(name) ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function getAllowedAiHosts(provider: string | null): Set<string> {
+  const hosts = new Set<string>(envHostList("ALLOWED_AI_BASE_HOSTS"));
+  if (provider === null) {
+    // Default deployment endpoint: allow the documented built-in providers
+    // plus deployment-configured extra hosts.
+    for (const list of Object.values(BUILTIN_PROVIDER_HOSTS)) {
+      for (const host of list) hosts.add(host);
+    }
+    return hosts;
+  }
+  for (const host of envHostList(`ALLOWED_AI_HOSTS_${provider.toUpperCase()}`)) {
+    hosts.add(host);
+  }
+  for (const host of BUILTIN_PROVIDER_HOSTS[provider] ?? []) {
+    hosts.add(host);
+  }
+  return hosts;
+}
+
 interface ScannedBillItem {
   name: string;
   batchNo: string;
@@ -103,7 +141,10 @@ function isIpLiteralHost(host: string): boolean {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":");
 }
 
-async function validateBaseUrl(rawUrl: string): Promise<string> {
+async function validateBaseUrl(
+  rawUrl: string,
+  provider: string | null
+): Promise<string> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -116,10 +157,19 @@ async function validateBaseUrl(rawUrl: string): Promise<string> {
   if (parsed.username || parsed.password) {
     throw new Error("INVALID_BASE_URL: credentials are not allowed");
   }
+  if (parsed.search || parsed.hash) {
+    throw new Error("INVALID_BASE_URL: query strings and fragments are not allowed");
+  }
   if (parsed.port && parsed.port !== "443") {
     throw new Error("INVALID_BASE_URL: only standard HTTPS port is allowed");
   }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const allowedHosts = getAllowedAiHosts(provider);
+  if (!allowedHosts.has(host)) {
+    throw new Error(
+      `SSRF_BLOCKED: Host is not allowlisted${provider ? ` for provider ${provider}` : ""}`
+    );
+  }
   if (isBlockedHostLiteral(host)) {
     throw new Error("SSRF_BLOCKED: Private or loopback host is not allowed");
   }
@@ -290,6 +340,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
       400
     );
   }
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      shopId
+    )
+  ) {
+    return jsonResponse({ error: "Invalid shop_id" }, 400);
+  }
+  if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) {
+    return jsonResponse({ error: "Unsupported image mime type" }, 400);
+  }
+  if (
+    imageBase64.length > MAX_PAYLOAD_BYTES ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)
+  ) {
+    return jsonResponse({ error: "Invalid imageBase64 payload" }, 400);
+  }
 
   const { data: roleRow } = await adminClient
     .from("users_roles")
@@ -332,13 +398,23 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const scanLogId = typeof quota.log_id === "string" ? quota.log_id : null;
   const releaseReservation = async () => {
     if (!scanLogId) return;
-    await adminClient.from("ai_scan_logs").delete().eq("id", scanLogId);
+    try {
+      const { error } = await adminClient
+        .from("ai_scan_logs")
+        .delete()
+        .eq("id", scanLogId);
+      if (error) {
+        console.error("Failed to release AI scan reservation:", error.message);
+      }
+    } catch (err) {
+      console.error("Failed to release AI scan reservation:", err);
+    }
   };
 
   // Resolve BYOK or fallback AI config
   const { data: aiSettings } = await adminClient
     .from("shop_ai_settings")
-    .select("base_url, model, encrypted_api_key, iv")
+    .select("provider, base_url, model, encrypted_api_key, iv")
     .eq("shop_id", shopId)
     .maybeSingle();
 
@@ -346,6 +422,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let baseUrl =
     Deno.env.get("DEFAULT_AI_VISION_BASE_URL")?.trim() || DEFAULT_BASE_URL;
   let model = Deno.env.get("DEFAULT_AI_VISION_MODEL")?.trim() || DEFAULT_MODEL;
+
+  if (aiSettings?.encrypted_api_key && !aiSettings?.iv) {
+    await releaseReservation();
+    return jsonResponse(
+      {
+        error: "INVALID_AI_CONFIG",
+        message: "Stored AI key is incomplete; re-save it in Settings.",
+      },
+      400
+    );
+  }
 
   if (aiSettings?.encrypted_api_key && aiSettings?.iv) {
     const encSecret = Deno.env.get("APP_ENCRYPTION_KEY");
@@ -359,8 +446,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
         aiSettings.iv,
         encSecret
       );
+      const storedProvider =
+        typeof aiSettings.provider === "string" && aiSettings.provider.trim()
+          ? aiSettings.provider.trim()
+          : "custom";
       if (aiSettings.base_url) {
-        baseUrl = await validateBaseUrl(aiSettings.base_url);
+        baseUrl = await validateBaseUrl(aiSettings.base_url, storedProvider);
+      } else if (PROVIDER_DEFAULT_BASE_URLS[storedProvider]) {
+        baseUrl = await validateBaseUrl(
+          PROVIDER_DEFAULT_BASE_URLS[storedProvider],
+          storedProvider
+        );
+      } else {
+        throw new Error("INVALID_BASE_URL: Custom provider requires a base URL");
       }
       if (aiSettings.model) {
         model = aiSettings.model;
@@ -371,7 +469,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   } else {
     try {
-      baseUrl = await validateBaseUrl(baseUrl);
+      baseUrl = await validateBaseUrl(baseUrl, null);
     } catch {
       await releaseReservation();
       return jsonResponse({ error: "INVALID_DEFAULT_BASE_URL" }, 500);
@@ -396,31 +494,44 @@ Deno.serve(async (req: Request): Promise<Response> => {
     "Return ONLY valid JSON without markdown fences.",
   ].join(" ");
 
-  const visionRes = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.1,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: prompt },
-            {
-              type: "image_url",
-              image_url: { url: `data:${mimeType};base64,${imageBase64}` },
-            },
-          ],
-        },
-      ],
-    }),
-  });
+  let visionRes: Response;
+  try {
+    visionRes = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: prompt },
+              {
+                type: "image_url",
+                image_url: { url: `data:${mimeType};base64,${imageBase64}` },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+  } catch (err) {
+    console.error("Vision provider request failed:", err);
+    await releaseReservation();
+    return jsonResponse(
+      {
+        error: "AI_PROVIDER_ERROR",
+        message: "Could not reach the vision provider while scanning the bill.",
+      },
+      502
+    );
+  }
 
   if (!visionRes.ok) {
     await releaseReservation();
@@ -433,9 +544,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  const completion = (await visionRes.json()) as {
+  let completion: {
     choices?: Array<{ message?: { content?: string } }>;
   };
+  try {
+    completion = (await visionRes.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+  } catch (err) {
+    console.error("Vision provider returned invalid JSON:", err);
+    await releaseReservation();
+    return jsonResponse(
+      {
+        error: "INVALID_AI_RESPONSE",
+        message: "Vision provider returned an unreadable response.",
+      },
+      502
+    );
+  }
   const content = completion.choices?.[0]?.message?.content ?? "{}";
   const cleaned = content
     .replace(/^```json\s*/i, "")

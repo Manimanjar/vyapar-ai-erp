@@ -9,6 +9,36 @@ const CORS_HEADERS = {
 
 const ALLOWED_PROVIDERS = new Set(["gemini", "openrouter", "groq", "custom"]);
 
+const BUILTIN_PROVIDER_HOSTS: Record<string, string[]> = {
+  gemini: ["generativelanguage.googleapis.com"],
+  openrouter: ["openrouter.ai"],
+  groq: ["api.groq.com"],
+};
+
+const DEFAULT_PROVIDER_BASE_URLS: Record<string, string> = {
+  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+  openrouter: "https://openrouter.ai/api/v1",
+  groq: "https://api.groq.com/openai/v1",
+};
+
+function envHostList(name: string): string[] {
+  return (Deno.env.get(name) ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function getAllowedAiHosts(provider: string): Set<string> {
+  const hosts = new Set<string>([
+    ...envHostList("ALLOWED_AI_BASE_HOSTS"),
+    ...envHostList(`ALLOWED_AI_HOSTS_${provider.toUpperCase()}`),
+  ]);
+  for (const host of BUILTIN_PROVIDER_HOSTS[provider] ?? []) {
+    hosts.add(host);
+  }
+  return hosts;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -83,7 +113,7 @@ function isIpLiteralHost(host: string): boolean {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":");
 }
 
-async function validateBaseUrl(rawUrl: string): Promise<string> {
+async function validateBaseUrl(rawUrl: string, provider: string): Promise<string> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -96,10 +126,20 @@ async function validateBaseUrl(rawUrl: string): Promise<string> {
   if (parsed.username || parsed.password) {
     throw new Error("INVALID_BASE_URL: credentials are not allowed in baseUrl");
   }
+  if (parsed.search || parsed.hash) {
+    throw new Error("INVALID_BASE_URL: query strings and fragments are not allowed in baseUrl");
+  }
   if (parsed.port && parsed.port !== "443") {
     throw new Error("INVALID_BASE_URL: only the standard HTTPS port is allowed");
   }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const allowedHosts = getAllowedAiHosts(provider);
+  if (!allowedHosts.has(host)) {
+    throw new Error(
+      `SSRF_BLOCKED: Host is not allowlisted for provider ${provider}. ` +
+        "Configure ALLOWED_AI_BASE_HOSTS for custom endpoints."
+    );
+  }
   if (isBlockedHostLiteral(host)) {
     throw new Error("SSRF_BLOCKED: Private or loopback host is not allowed");
   }
@@ -219,6 +259,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (!shopId) {
     return jsonResponse({ error: "shop_id is required" }, 400);
   }
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      shopId
+    )
+  ) {
+    return jsonResponse({ error: "Invalid shop_id" }, 400);
+  }
 
   const { data: roleRow, error: roleError } = await adminClient
     .from("users_roles")
@@ -244,7 +291,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       .maybeSingle();
 
     if (error) {
-      return jsonResponse({ error: error.message }, 500);
+      console.error("Failed to load AI config:", error.message);
+      return jsonResponse({ error: "Could not load AI configuration" }, 500);
     }
 
     if (!data) {
@@ -284,17 +332,35 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (!model) {
       return jsonResponse({ error: "Model name is required" }, 400);
     }
+    if (model.length > 200) {
+      return jsonResponse({ error: "Model name is too long" }, 400);
+    }
+    if (rawBaseUrl.length > 500) {
+      return jsonResponse({ error: "Base URL is too long" }, 400);
+    }
+    if (rawApiKey.length > 4096) {
+      return jsonResponse({ error: "API key is too long" }, 400);
+    }
 
     let safeBaseUrl: string | null = null;
-    if (rawBaseUrl !== "") {
-      try {
-        safeBaseUrl = await validateBaseUrl(rawBaseUrl);
-      } catch (err) {
-        return jsonResponse(
-          { error: err instanceof Error ? err.message : "Invalid baseUrl" },
-          400
-        );
-      }
+    const requestedBaseUrl =
+      rawBaseUrl || DEFAULT_PROVIDER_BASE_URLS[provider] || "";
+    if (requestedBaseUrl === "") {
+      return jsonResponse(
+        {
+          error:
+            "Base URL is required for custom providers. Add the host to ALLOWED_AI_BASE_HOSTS on the server.",
+        },
+        400
+      );
+    }
+    try {
+      safeBaseUrl = await validateBaseUrl(requestedBaseUrl, provider);
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Invalid baseUrl" },
+        400
+      );
     }
 
     const { data: existing, error: existingError } = await adminClient
@@ -303,7 +369,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       .eq("shop_id", shopId)
       .maybeSingle();
     if (existingError) {
-      return jsonResponse({ error: existingError.message }, 500);
+      console.error("Failed to read existing AI config:", existingError.message);
+      return jsonResponse({ error: "Could not load AI configuration" }, 500);
     }
 
     let encryptedPayload: {
@@ -330,10 +397,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
         key_last4: last4,
       };
     } else if (existing?.encrypted_api_key) {
-      const previousBaseUrl =
-        typeof existing.base_url === "string"
-          ? existing.base_url.replace(/\/$/, "")
-          : null;
+      if (!existing.iv) {
+        return jsonResponse(
+          { error: "Existing API key is incomplete; please enter the API key again" },
+          400
+        );
+      }
+      const rawPreviousBaseUrl =
+        typeof existing.base_url === "string" && existing.base_url.trim()
+          ? existing.base_url.trim()
+          : DEFAULT_PROVIDER_BASE_URLS[existing.provider] ?? null;
+      const previousBaseUrl = rawPreviousBaseUrl
+        ? rawPreviousBaseUrl.replace(/\/$/, "")
+        : null;
       const providerChanged = existing.provider !== provider;
       const baseUrlChanged = previousBaseUrl !== safeBaseUrl;
       if (providerChanged || baseUrlChanged) {
@@ -370,7 +446,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       );
 
     if (upsertError) {
-      return jsonResponse({ error: upsertError.message }, 500);
+      console.error("Failed to save AI config:", upsertError.message);
+      return jsonResponse({ error: "Could not save AI configuration" }, 500);
     }
 
     const hasCustomKey = Boolean(
@@ -402,7 +479,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       .eq("shop_id", shopId);
 
     if (updateError) {
-      return jsonResponse({ error: updateError.message }, 500);
+      console.error("Failed to reset AI config:", updateError.message);
+      return jsonResponse({ error: "Could not reset AI configuration" }, 500);
     }
 
     return jsonResponse({

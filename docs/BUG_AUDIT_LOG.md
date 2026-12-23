@@ -94,16 +94,36 @@
 
 ### Round 4 Verification
 - TypeScript, ESLint, Vitest, static audit, and Next static export build results are recorded in the handoff/final report for `v1.1.1`.
-- **Not verified live**: migration `0008` on a live Postgres/Supabase instance, physical Android/Bluetooth thermal hardware, and Playwright Chromium runtime.
+- **Live SQL**: migration `0008` was subsequently applied and verified on a fresh local PostgreSQL 18 instance in Round 5 below.
+- **Not verified live**: physical Android/Bluetooth thermal hardware and Playwright Chromium runtime.
+
+---
+
+## Residual Audit Round 5 — Live SQL/RLS Verification & Edge/UI Fixes (2026-12-23, `v1.1.1`)
+
+| Bug ID | Severity | Layer | File | Symptom / Gap | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **BUG-044** | P1 | Deliveries / SQL | `supabase/migrations/0008...sql`, `src/app/field/deliveries/page.tsx` | `complete_delivery` could not complete an already-paid invoice with zero collection; `failed` deliveries still offered Complete/POD; status advance/completion had no ownership/state/balance guards; collection mode, POD path and signature payloads were unvalidated. | **FIXED** (skip invoice update at zero collection, active-only modal/buttons, owner/admin/delivery scoping, due preview + cap, cash/UPI/card mode and POD/signature validation) |
+| **BUG-045** | P1 | Field Orders / RLS | `src/app/field/orders/page.tsx`, `src/lib/offline/db.ts`, `src/lib/offline/supabaseExecutor.ts` | Online inserts and offline queue payloads omitted `created_by`; non-admin users still saw approve/cancel controls. | **FIXED** (explicit `created_by` online + offline queue, owner/admin guards in UI and handler, status database-guarded updates) |
+| **BUG-046** | P1 | POS Billing | `src/app/billing/page.tsx` | Converting a walk-in field order to a bill discarded `customerName`, falling back to "Walk-in Cash"; missing draft items did not warn the cashier. | **FIXED** (walk-in customer name field/prefill/totals snapshot, clear on party select/new bill, missing-item error toast) |
+| **BUG-047** | P1 | SQL / Security | `supabase/migrations/0008...sql` | `create_sale_invoice` accepted walk-in credit/underpayment, unlocked source-order ownership, and replayed idempotency after touching orders; `commit_purchase_bill` broke barcode/SKU/name reuse when conversion factor changed; invoice update guard blocked internal delivery source-order transitions; POD policies accepted traversal/legacy non-UUID paths; `service_role` lacked EXECUTE grants. | **FIXED** (walk-in payment/credit checks, `FOR UPDATE` source-order ownership, advisory-locked idempotency replay, conversion-factor preservation, narrow GUC-scoped internal invoice updates, strict UUID/traversal POD policies, explicit grants) |
+| **BUG-048** | P1 | Edge Functions | `supabase/functions/scan-bill/index.ts`, `supabase/functions/manage-ai-config/index.ts` | Scan quota reservations leaked on provider/config errors; provider network/JSON failures were uncaught; outbound hosts were not restricted to an allowlist; incomplete stored keys fell back to server default key; malformed `shop_id`, payload sizes and DB error messages were not validated/redacted. | **FIXED** (reservation release on every error path, built-in + env host allowlist, fail-closed incomplete key, UUID/MIME/base64/length checks, query/hash-free HTTPS URLs, generic client errors) |
+| **BUG-049** | P2 | Analytics / Insights | `src/app/insights/page.tsx` | 30/60-day analysis windows were off by one day and velocity omitted free quantities. | **FIXED** (inclusive 30/60 calendar-day cutoffs and `qty_base + free_qty_base` velocity) |
+
+### Round 5 Verification
+- **Live PostgreSQL 18 SQL/RLS suites**: fresh cluster with Supabase shim, migrations `0001`–`0008` applied cleanly with `ON_ERROR_STOP=1`; six transactional integration suites (`test_a`–`test_f`) passed covering invoice idempotency/stock/ledger, purchase-bill commit/reuse/rollback, payment/B2B/quota RPCs, delivery completion/overpayment/zero-collection/tamper guards, cross-shop RLS/POD/storage/immutability policies, and collection-mode/POD/signature validation.
+- **Gates**: TypeScript, ESLint, Vitest, static security audit, and Next.js static export build were rerun clean after these fixes.
+- **Not verified locally**: browser-driven Playwright E2E (Playwright reports the Android platform unsupported and no Chromium binary is installed), production Supabase Edge Function runtime, and physical Android/Bluetooth thermal hardware.
 
 ---
 
 ## Final Audit Scorecard
 - **Static & Security Scan (`node scripts/bug-bounty-static.mjs`)**: 0 P0/P1 findings (only accepted Next.js static CSP `'unsafe-inline'` note).
-- **Unit Tests (`vitest run`)**: 7/7 test files, 17/17 tests passing.
+- **Unit Tests (`vitest run`)**: 13/13 test files, 52/52 tests passing.
+- **SQL/RLS Integration**: 6/6 live PostgreSQL 18 suites passing against migrations `0001`–`0008`.
 - **TypeScript (`tsc --noEmit`)**: 0 errors.
-- **ESLint (`eslint src/ tests/`)**: 0 errors.
-- **Playwright E2E + Interactive Mobile QA (`bug-bounty.spec.ts` + `human-qa-full.spec.ts`)**: 5/5 tests passing on GitHub Actions (`Bug Bounty Adversarial Audit` #11) across all 17 routes, XSS/offline checks, and 11 interactive modules.
+- **ESLint (`eslint src tests`)**: 0 errors.
+- **Playwright E2E + Interactive Mobile QA (`bug-bounty.spec.ts` + `human-qa-full.spec.ts`)**: 5/5 tests passing on GitHub Actions (`Bug Bounty Adversarial Audit` #11) across all 17 routes, XSS/offline checks, and 11 interactive modules. Local headless Chromium is unavailable on the Android/Termux host.
 - **GitHub Actions CI**: Node 24 opt-in (`FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true`) applied across all 4 workflows.
 
 ---

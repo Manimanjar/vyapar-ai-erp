@@ -759,6 +759,7 @@ export default function SettingsPage() {
                   value={aiBaseUrl}
                   onChange={(e) => setAiBaseUrl(e.target.value)}
                   placeholder="https://api.example.com/v1"
+                  hint="Built-in provider hosts are allowlisted. Custom hosts must be added to ALLOWED_AI_BASE_HOSTS on the server."
                 />
                 <Input
                   label="API Key (Leave blank to keep existing)"

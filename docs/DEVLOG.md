@@ -76,3 +76,8 @@
 ## 2026-12-05 — v1.0.1 Bug Bounty Fixes & Offline PWA Hardening
 
 - **BUG-001 to BUG-007**: Resolved SSRF redirect guard in `scan-bill`, real 30d/60d velocity & dead stock in `/insights`, offline `DRAFT-*` listing in `/invoices`, local `serve` devDependency, Node 24 CI opt-in, and full 17-route offline PWA precaching in `public/sw.js` + `PwaRegister.tsx`.
+
+## 2026-12-23 — v1.1.1 Round 4–5 Audit Hardening & Live SQL Verification
+
+- **Round 4**: Dexie v2 queue leases + idempotent RPCs (invoices, purchase bills, payments, B2B orders), offline billing snapshots, CSV rebuild with product reuse/idempotent chunks, PIN lock persistence/PBKDF2, PBKDF2 legacy upgrade, update prompt gating and buildId-scoped service worker caches, SSRF/allowlist hardening, delivery ledger RPC + unique active assignment, GSTR-1/backup pagination fixes.
+- **Round 5**: Applied migration `0001`–`0008` on a fresh local PostgreSQL 18 cluster with a Supabase auth/storage shim and ran six transactional SQL/RLS suites (all passing); fixed zero-collection delivery completion, invoice guard transitions, purchase-bill reuse conversion factor, source-order ownership/idempotency, POD path policy, and explicit `service_role` grants; wired field-order `created_by` online/offline, walk-in name handoff to POS, delivery UI/state guards, insights inclusive windows/free qty, and Edge Function reservation release, host allowlists, payload validation, and error redaction.

@@ -79,6 +79,10 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
       status: "pending" as const,
       gps_lat: p.gps_lat ?? null,
       gps_lng: p.gps_lng ?? null,
+      created_by:
+        typeof raw.created_by === "string" && raw.created_by.trim()
+          ? raw.created_by
+          : null,
     };
     // Replaying after an ambiguous timeout must not duplicate the order.
     const { error } = await supabase

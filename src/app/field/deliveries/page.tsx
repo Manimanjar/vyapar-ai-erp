@@ -28,7 +28,7 @@ import type {
 } from "@/types/database";
 
 export default function DeliveriesPage() {
-  const { shop, roleAssignment } = useAuth();
+  const { shop, roleAssignment, user } = useAuth();
   const isOwnerOrAdmin =
     roleAssignment?.role === "owner" || roleAssignment?.role === "admin";
 
@@ -162,12 +162,29 @@ export default function DeliveriesPage() {
       }
       setPodPhotoUrl(path);
       pushToast("success", "POD photo compressed & uploaded.");
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error
+          ? err.message
+          : "Could not process or upload the POD photo."
+      );
     } finally {
       setUploadingPod(false);
     }
   };
 
   const openCompletionModal = (delivery: Delivery) => {
+    if (
+      delivery.status !== "assigned" &&
+      delivery.status !== "out_for_delivery"
+    ) {
+      pushToast(
+        "error",
+        "Only assigned or out-for-delivery jobs can be completed."
+      );
+      return;
+    }
     setActiveDelivery(delivery);
     setCollectedAmt(String(delivery.amount_collected ?? 0));
     setCollectionMode(delivery.collection_mode === "upi" ? "upi" : "cash");
@@ -195,14 +212,24 @@ export default function DeliveriesPage() {
 
     setUpdatingDeliveryId(deliveryId);
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("deliveries")
         .update({ status, updated_at: new Date().toISOString() })
         .eq("id", deliveryId)
-        .eq("shop_id", shop.id);
+        .eq("shop_id", shop.id)
+        .eq("status", "assigned")
+        .select("id");
 
       if (error) {
         pushToast("error", error.message);
+        return;
+      }
+      if (!data || data.length === 0) {
+        pushToast(
+          "error",
+          "This delivery is no longer assigned to you or was already updated."
+        );
+        await loadData();
         return;
       }
       await loadData();
@@ -219,20 +246,36 @@ export default function DeliveriesPage() {
     const supabase = getSupabaseClient();
     if (!supabase || !shop) return;
 
-    const entered = Number(collectedAmt);
-    if (!Number.isFinite(entered) || entered < 0) {
+    const entered = status === "delivered" ? Number(collectedAmt) : 0;
+    if (
+      status === "delivered" &&
+      (collectedAmt.trim() === "" || !Number.isFinite(entered) || entered < 0)
+    ) {
       pushToast("error", "Enter a valid collected amount (0 or more).");
       return;
     }
     const collected = Math.round(entered * 100) / 100;
+    if (status === "delivered" && activeDelivery) {
+      const invoice = invoices.find((i) => i.id === activeDelivery.invoice_id);
+      if (invoice) {
+        const due = Math.max(
+          0,
+          Number(invoice.grand_total) - Number(invoice.amount_paid)
+        );
+        if (collected > due + 0.005) {
+          pushToast(
+            "error",
+            `Collected amount exceeds the invoice balance due (₹${due.toFixed(2)}).`
+          );
+          return;
+        }
+      }
+    }
 
     setUpdatingDeliveryId(deliveryId);
     try {
-      if (status === "delivered" && collected === 0) {
-        // A zero-collection delivery is valid only when the invoice is already
-        // fully paid; complete_delivery validates the balance due server-side.
-      }
-
+      // Server-side complete_delivery re-validates status, collection mode,
+      // balance due, POD path and signature size in one transaction.
       const { error } = await supabase.rpc("complete_delivery", {
         p_shop_id: shop.id,
         p_delivery_id: deliveryId,
@@ -291,7 +334,13 @@ export default function DeliveriesPage() {
                 </p>
               </Card>
             ) : (
-              deliveries.map((del) => (
+              deliveries.map((del) => {
+                const canManage =
+                  isOwnerOrAdmin || del.delivery_user_id === user?.id;
+                const isActiveDelivery =
+                  del.status === "assigned" ||
+                  del.status === "out_for_delivery";
+                return (
                 <Card
                   key={del.id}
                   title={`Delivery #${del.id.slice(0, 8)}`}
@@ -310,34 +359,37 @@ export default function DeliveriesPage() {
                     </Badge>
                   }
                 >
-                  <div className="flex flex-wrap justify-end gap-2">
-                    {del.status === "assigned" ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        loading={updatingDeliveryId === del.id}
-                        onClick={() =>
-                          void handleAdvanceStatus(del.id, "out_for_delivery")
-                        }
-                      >
-                        <Truck className="h-3.5 w-3.5" />
-                        Out for Delivery
-                      </Button>
-                    ) : null}
-                    {del.status !== "delivered" ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => openCompletionModal(del)}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Complete / POD
-                      </Button>
-                    ) : null}
-                  </div>
+                  {canManage ? (
+                    <div className="flex flex-wrap justify-end gap-2">
+                      {del.status === "assigned" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          loading={updatingDeliveryId === del.id}
+                          onClick={() =>
+                            void handleAdvanceStatus(del.id, "out_for_delivery")
+                          }
+                        >
+                          <Truck className="h-3.5 w-3.5" />
+                          Out for Delivery
+                        </Button>
+                      ) : null}
+                      {isActiveDelivery ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => openCompletionModal(del)}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Complete / POD
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </Card>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -396,6 +448,22 @@ export default function DeliveriesPage() {
         >
           {activeDelivery ? (
             <div className="space-y-4">
+              {(() => {
+                const invoice = invoices.find(
+                  (i) => i.id === activeDelivery.invoice_id
+                );
+                if (!invoice) return null;
+                const due = Math.max(
+                  0,
+                  Number(invoice.grand_total) - Number(invoice.amount_paid)
+                );
+                return (
+                  <p className="text-xs text-slate-400">
+                    Invoice {invoice.invoice_no} • Balance due: ₹
+                    {due.toFixed(2)}
+                  </p>
+                );
+              })()}
               <div className="grid gap-3 sm:grid-cols-2">
                 <Input
                   label="Amount Collected (₹)"

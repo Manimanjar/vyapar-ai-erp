@@ -114,6 +114,144 @@ CREATE TRIGGER trg_guard_delivery_update
   BEFORE UPDATE ON deliveries
   FOR EACH ROW EXECUTE FUNCTION guard_delivery_update();
 
+-- The posted-invoice immutability guard must still permit two narrowly
+-- scoped internal updates: linking a freshly created invoice to its source
+-- sales order, and recording delivery collections on amount_paid.
+CREATE OR REPLACE FUNCTION guard_invoice_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_delivery_completion BOOLEAN :=
+    COALESCE(current_setting('app.delivery_completion', TRUE), '') = 'on';
+  v_source_link BOOLEAN :=
+    COALESCE(current_setting('app.invoice_source_order', TRUE), '') = 'on';
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'IMMUTABLE_RECORD: Deleting invoices is strictly prohibited'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.status = 'voided' THEN
+      RAISE EXCEPTION 'IMMUTABLE_RECORD: Voided invoice % cannot be modified', OLD.invoice_no
+        USING ERRCODE = '42501';
+    END IF;
+
+    -- Link an invoice to its source order once, while leaving every other
+    -- immutable snapshot field untouched.
+    IF OLD.status = 'posted' AND NEW.status = 'posted'
+       AND v_source_link
+       AND OLD.source_order_id IS NULL AND NEW.source_order_id IS NOT NULL
+       AND NEW.id IS NOT DISTINCT FROM OLD.id
+       AND NEW.shop_id IS NOT DISTINCT FROM OLD.shop_id
+       AND NEW.invoice_no IS NOT DISTINCT FROM OLD.invoice_no
+       AND NEW.draft_client_id IS NOT DISTINCT FROM OLD.draft_client_id
+       AND NEW.idempotency_key IS NOT DISTINCT FROM OLD.idempotency_key
+       AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id
+       AND NEW.party_name_snapshot IS NOT DISTINCT FROM OLD.party_name_snapshot
+       AND NEW.party_gstin_snapshot IS NOT DISTINCT FROM OLD.party_gstin_snapshot
+       AND NEW.party_state_code IS NOT DISTINCT FROM OLD.party_state_code
+       AND NEW.shop_snapshot IS NOT DISTINCT FROM OLD.shop_snapshot
+       AND NEW.invoice_date IS NOT DISTINCT FROM OLD.invoice_date
+       AND NEW.subtotal IS NOT DISTINCT FROM OLD.subtotal
+       AND NEW.discount_total IS NOT DISTINCT FROM OLD.discount_total
+       AND NEW.cgst_total IS NOT DISTINCT FROM OLD.cgst_total
+       AND NEW.sgst_total IS NOT DISTINCT FROM OLD.sgst_total
+       AND NEW.igst_total IS NOT DISTINCT FROM OLD.igst_total
+       AND NEW.round_off IS NOT DISTINCT FROM OLD.round_off
+       AND NEW.grand_total IS NOT DISTINCT FROM OLD.grand_total
+       AND NEW.payment_mode IS NOT DISTINCT FROM OLD.payment_mode
+       AND NEW.amount_paid IS NOT DISTINCT FROM OLD.amount_paid
+       AND NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+       AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+       AND EXISTS (
+         SELECT 1 FROM sales_orders so
+         WHERE so.id = NEW.source_order_id
+           AND so.shop_id = NEW.shop_id
+       ) THEN
+      RETURN NEW;
+    END IF;
+
+    -- Delivery collection: amount_paid may only increase, capped at the
+    -- posted grand total, with no other field changed.
+    IF OLD.status = 'posted' AND NEW.status = 'posted'
+       AND v_delivery_completion
+       AND NEW.amount_paid >= OLD.amount_paid
+       AND NEW.amount_paid <= NEW.grand_total
+       AND NEW.id IS NOT DISTINCT FROM OLD.id
+       AND NEW.shop_id IS NOT DISTINCT FROM OLD.shop_id
+       AND NEW.invoice_no IS NOT DISTINCT FROM OLD.invoice_no
+       AND NEW.draft_client_id IS NOT DISTINCT FROM OLD.draft_client_id
+       AND NEW.idempotency_key IS NOT DISTINCT FROM OLD.idempotency_key
+       AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id
+       AND NEW.party_name_snapshot IS NOT DISTINCT FROM OLD.party_name_snapshot
+       AND NEW.party_gstin_snapshot IS NOT DISTINCT FROM OLD.party_gstin_snapshot
+       AND NEW.party_state_code IS NOT DISTINCT FROM OLD.party_state_code
+       AND NEW.shop_snapshot IS NOT DISTINCT FROM OLD.shop_snapshot
+       AND NEW.invoice_date IS NOT DISTINCT FROM OLD.invoice_date
+       AND NEW.subtotal IS NOT DISTINCT FROM OLD.subtotal
+       AND NEW.discount_total IS NOT DISTINCT FROM OLD.discount_total
+       AND NEW.cgst_total IS NOT DISTINCT FROM OLD.cgst_total
+       AND NEW.sgst_total IS NOT DISTINCT FROM OLD.sgst_total
+       AND NEW.igst_total IS NOT DISTINCT FROM OLD.igst_total
+       AND NEW.round_off IS NOT DISTINCT FROM OLD.round_off
+       AND NEW.grand_total IS NOT DISTINCT FROM OLD.grand_total
+       AND NEW.payment_mode IS NOT DISTINCT FROM OLD.payment_mode
+       AND NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+       AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+       AND NEW.source_order_id IS NOT DISTINCT FROM OLD.source_order_id THEN
+      RETURN NEW;
+    END IF;
+
+    IF NEW.status = 'voided' AND OLD.status = 'posted' THEN
+      IF NEW.id IS DISTINCT FROM OLD.id
+        OR NEW.shop_id IS DISTINCT FROM OLD.shop_id
+        OR NEW.invoice_no IS DISTINCT FROM OLD.invoice_no
+        OR NEW.draft_client_id IS DISTINCT FROM OLD.draft_client_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.party_id IS DISTINCT FROM OLD.party_id
+        OR NEW.party_name_snapshot IS DISTINCT FROM OLD.party_name_snapshot
+        OR NEW.party_gstin_snapshot IS DISTINCT FROM OLD.party_gstin_snapshot
+        OR NEW.party_state_code IS DISTINCT FROM OLD.party_state_code
+        OR NEW.shop_snapshot IS DISTINCT FROM OLD.shop_snapshot
+        OR NEW.invoice_date IS DISTINCT FROM OLD.invoice_date
+        OR NEW.subtotal IS DISTINCT FROM OLD.subtotal
+        OR NEW.discount_total IS DISTINCT FROM OLD.discount_total
+        OR NEW.cgst_total IS DISTINCT FROM OLD.cgst_total
+        OR NEW.sgst_total IS DISTINCT FROM OLD.sgst_total
+        OR NEW.igst_total IS DISTINCT FROM OLD.igst_total
+        OR NEW.round_off IS DISTINCT FROM OLD.round_off
+        OR NEW.grand_total IS DISTINCT FROM OLD.grand_total
+        OR NEW.payment_mode IS DISTINCT FROM OLD.payment_mode
+        OR NEW.amount_paid IS DISTINCT FROM OLD.amount_paid
+        OR NEW.created_by IS DISTINCT FROM OLD.created_by
+        OR NEW.created_at IS DISTINCT FROM OLD.created_at
+        OR NEW.source_order_id IS DISTINCT FROM OLD.source_order_id THEN
+        RAISE EXCEPTION 'IMMUTABLE_RECORD: Only status may change from posted to voided on invoice %', OLD.invoice_no
+          USING ERRCODE = '42501';
+      END IF;
+      RETURN NEW;
+    END IF;
+
+    -- Allow initial total finalization only when OLD.grand_total = 0.00 and OLD.subtotal = 0.00
+    IF OLD.subtotal = 0.00 AND OLD.grand_total = 0.00 AND NEW.status = 'posted' THEN
+      RETURN NEW;
+    END IF;
+
+    RAISE EXCEPTION 'IMMUTABLE_RECORD: Invoice % cannot be edited after posting', OLD.invoice_no
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+CREATE INDEX IF NOT EXISTS idx_ai_scan_logs_shop_created
+  ON ai_scan_logs (shop_id, created_at);
+
 -- ============================================================================
 -- 3. RLS hardening (explicit WITH CHECK + shop ownership of references)
 -- ============================================================================
@@ -284,6 +422,7 @@ $$;
 
 REVOKE ALL ON FUNCTION reserve_ai_scan(UUID, UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION reserve_ai_scan(UUID, UUID) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION reserve_ai_scan(UUID, UUID) TO service_role;
 
 -- ============================================================================
 -- 5. record_party_payment wrapper with idempotency key (legacy renamed)
@@ -352,6 +491,8 @@ REVOKE ALL ON FUNCTION record_party_payment(UUID, UUID, NUMERIC, BOOLEAN, paymen
   FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION record_party_payment(UUID, UUID, NUMERIC, BOOLEAN, payment_mode, TEXT, TEXT)
   TO authenticated;
+GRANT EXECUTE ON FUNCTION record_party_payment(UUID, UUID, NUMERIC, BOOLEAN, payment_mode, TEXT, TEXT) TO service_role;
+
 
 -- ============================================================================
 -- 6. submit_b2b_order wrapper: idempotency key + serialized rate limit
@@ -427,6 +568,8 @@ REVOKE ALL ON FUNCTION submit_b2b_order(TEXT, TEXT, TEXT, JSONB, DOUBLE PRECISIO
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION submit_b2b_order(TEXT, TEXT, TEXT, JSONB, DOUBLE PRECISION, DOUBLE PRECISION, TEXT)
   TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION submit_b2b_order(TEXT, TEXT, TEXT, JSONB, DOUBLE PRECISION, DOUBLE PRECISION, TEXT) TO service_role;
+
 
 -- ============================================================================
 -- 7. create_sale_invoice wrapper: locked idempotency re-check and source order
@@ -495,19 +638,18 @@ BEGIN
   WHERE shop_id = p_shop_id AND idempotency_key = p_idempotency_key;
 
   IF FOUND THEN
-    IF p_source_order_id IS NOT NULL THEN
-      UPDATE sales_orders
-      SET status = 'invoiced'
-      WHERE id = p_source_order_id
-        AND shop_id = p_shop_id
-        AND status IN ('pending', 'approved');
-    END IF;
     RETURN jsonb_build_object(
       'invoice_id', v_existing.id,
       'invoice_no', v_existing.invoice_no,
       'grand_total', v_existing.grand_total,
       'idempotent_replay', TRUE
     );
+  END IF;
+
+  -- Walk-in customers have no ledger account, so they cannot buy on credit.
+  IF p_party_id IS NULL AND p_payment_mode = 'credit' THEN
+    RAISE EXCEPTION 'INVALID_INPUT: Walk-in invoices cannot use credit payment mode'
+      USING ERRCODE = 'P0002';
   END IF;
 
   IF p_source_order_id IS NOT NULL THEN
@@ -535,10 +677,21 @@ BEGIN
 
   v_invoice_id := NULLIF(v_result->>'invoice_id', '')::UUID;
 
+  -- A walk-in sale must be settled in full at billing time; partial credit
+  -- has no customer ledger to record the outstanding balance against.
+  IF p_party_id IS NULL
+     AND ROUND(COALESCE(p_amount_paid, 0), 2)
+         < COALESCE((v_result->>'grand_total')::NUMERIC, 0) THEN
+    RAISE EXCEPTION 'INVALID_INPUT: Walk-in invoices must be paid in full'
+      USING ERRCODE = 'P0002';
+  END IF;
+
   IF p_source_order_id IS NOT NULL AND v_invoice_id IS NOT NULL THEN
+    PERFORM set_config('app.invoice_source_order', 'on', TRUE);
     UPDATE invoices
     SET source_order_id = p_source_order_id
     WHERE id = v_invoice_id AND shop_id = p_shop_id;
+    PERFORM set_config('app.invoice_source_order', 'off', TRUE);
 
     UPDATE sales_orders
     SET status = 'invoiced'
@@ -559,6 +712,11 @@ GRANT EXECUTE ON FUNCTION create_sale_invoice(
   UUID, TEXT, TEXT, UUID, TEXT, TEXT, TEXT, DATE, TEXT,
   payment_mode, NUMERIC, NUMERIC, JSONB, TEXT, NUMERIC, UUID
 ) TO authenticated;
+GRANT EXECUTE ON FUNCTION create_sale_invoice(
+  UUID, TEXT, TEXT, UUID, TEXT, TEXT, TEXT, DATE, TEXT,
+  payment_mode, NUMERIC, NUMERIC, JSONB, TEXT, NUMERIC, UUID
+) TO service_role;
+
 
 -- ============================================================================
 -- 8. commit_purchase_bill: idempotency, product reuse by barcode/sku/name,
@@ -591,6 +749,8 @@ DECLARE
   v_result JSONB;
   v_item JSONB;
   v_product_id UUID;
+  v_match_id UUID;
+  v_match_conv INTEGER;
   v_product_name TEXT;
   v_barcode TEXT;
   v_sku TEXT;
@@ -751,23 +911,35 @@ BEGIN
       -- Reuse an existing product before creating a duplicate: barcode first,
       -- then SKU, then case-insensitive product name.
       IF v_barcode IS NOT NULL THEN
-        SELECT id, conversion_factor INTO v_product_id, v_conv_factor
+        SELECT id, conversion_factor INTO v_match_id, v_match_conv
         FROM products
-        WHERE shop_id = p_shop_id AND UPPER(barcode) = UPPER(v_barcode)
+        WHERE shop_id = p_shop_id AND UPPER(TRIM(barcode)) = UPPER(v_barcode)
         LIMIT 1;
+        IF v_match_id IS NOT NULL THEN
+          v_product_id := v_match_id;
+          v_conv_factor := v_match_conv;
+        END IF;
       END IF;
       IF v_product_id IS NULL AND v_sku IS NOT NULL THEN
-        SELECT id, conversion_factor INTO v_product_id, v_conv_factor
+        SELECT id, conversion_factor INTO v_match_id, v_match_conv
         FROM products
-        WHERE shop_id = p_shop_id AND sku = v_sku
+        WHERE shop_id = p_shop_id AND UPPER(TRIM(sku)) = UPPER(v_sku)
         LIMIT 1;
+        IF v_match_id IS NOT NULL THEN
+          v_product_id := v_match_id;
+          v_conv_factor := v_match_conv;
+        END IF;
       END IF;
       IF v_product_id IS NULL THEN
-        SELECT id, conversion_factor INTO v_product_id, v_conv_factor
+        SELECT id, conversion_factor INTO v_match_id, v_match_conv
         FROM products
         WHERE shop_id = p_shop_id AND LOWER(TRIM(name)) = LOWER(v_product_name)
         ORDER BY created_at ASC
         LIMIT 1;
+        IF v_match_id IS NOT NULL THEN
+          v_product_id := v_match_id;
+          v_conv_factor := v_match_conv;
+        END IF;
       END IF;
 
       IF v_product_id IS NOT NULL THEN
@@ -930,6 +1102,8 @@ REVOKE ALL ON FUNCTION commit_purchase_bill(UUID, UUID, TEXT, NUMERIC, JSONB, TE
   FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION commit_purchase_bill(UUID, UUID, TEXT, NUMERIC, JSONB, TEXT)
   TO authenticated;
+GRANT EXECUTE ON FUNCTION commit_purchase_bill(UUID, UUID, TEXT, NUMERIC, JSONB, TEXT) TO service_role;
+
 
 -- ============================================================================
 -- 9. Delivery completion RPC: atomic POD + invoice amount_paid + ledger/party
@@ -1021,8 +1195,27 @@ BEGIN
       USING ERRCODE = 'P0002';
   END IF;
 
-  IF v_collected > 0 AND p_collection_mode IS NULL THEN
-    RAISE EXCEPTION 'INVALID_INPUT: Collection mode is required when an amount is collected'
+  IF v_collected > 0
+     AND (p_collection_mode IS NULL
+          OR p_collection_mode NOT IN ('cash', 'upi', 'card')) THEN
+    RAISE EXCEPTION 'INVALID_INPUT: Collection mode must be cash, UPI or card when an amount is collected'
+      USING ERRCODE = 'P0002';
+  END IF;
+
+  IF p_pod_photo_url IS NOT NULL THEN
+    IF LENGTH(p_pod_photo_url) > 500
+       OR (
+         p_pod_photo_url !~* ('^' || p_shop_id::TEXT || '/[A-Za-z0-9._-]+$')
+         AND p_pod_photo_url !~ '^https?://[^[:space:]]+$'
+       ) THEN
+      RAISE EXCEPTION 'INVALID_INPUT: POD photo path must belong to this shop'
+        USING ERRCODE = 'P0002';
+    END IF;
+  END IF;
+
+  IF p_pod_signature_data IS NOT NULL
+     AND LENGTH(p_pod_signature_data) > 500000 THEN
+    RAISE EXCEPTION 'INVALID_INPUT: POD signature is too large'
       USING ERRCODE = 'P0002';
   END IF;
 
@@ -1050,9 +1243,11 @@ BEGIN
 
   v_new_amount_paid := v_invoice.amount_paid + v_collected;
 
-  UPDATE invoices
-  SET amount_paid = v_new_amount_paid
-  WHERE id = v_invoice.id AND shop_id = p_shop_id;
+  IF v_collected > 0 THEN
+    UPDATE invoices
+    SET amount_paid = v_new_amount_paid
+    WHERE id = v_invoice.id AND shop_id = p_shop_id;
+  END IF;
 
   IF v_collected > 0 AND v_invoice.party_id IS NOT NULL THEN
     SELECT current_balance INTO v_party_balance
@@ -1118,6 +1313,8 @@ REVOKE ALL ON FUNCTION complete_delivery(UUID, UUID, delivery_status, NUMERIC, p
   FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION complete_delivery(UUID, UUID, delivery_status, NUMERIC, payment_mode, TEXT, TEXT)
   TO authenticated;
+GRANT EXECUTE ON FUNCTION complete_delivery(UUID, UUID, delivery_status, NUMERIC, payment_mode, TEXT, TEXT) TO service_role;
+
 
 -- ============================================================================
 -- 10. Salesman read access to Khata ledger + POD upload policy scoping
@@ -1133,16 +1330,40 @@ CREATE POLICY ledger_entries_select_member ON ledger_entries
     )
   );
 
+DROP POLICY IF EXISTS pod_photos_select_member ON storage.objects;
+CREATE POLICY pod_photos_select_member ON storage.objects
+  FOR SELECT TO authenticated
+  USING (
+    bucket_id = 'pod-photos'
+    AND CASE
+      WHEN (storage.foldername(name))[1] ~*
+        '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND name !~ '(^|/)\.{1,2}(/|$)'
+        AND POSITION(E'\\' IN name) = 0
+      THEN user_has_shop_role(
+        ((storage.foldername(name))[1])::UUID,
+        ARRAY['owner', 'admin', 'cashier', 'staff', 'delivery']::user_role[]
+      )
+      ELSE FALSE
+    END
+  );
+
 DROP POLICY IF EXISTS pod_photos_insert_member ON storage.objects;
 CREATE POLICY pod_photos_insert_member ON storage.objects
   FOR INSERT TO authenticated
   WITH CHECK (
     bucket_id = 'pod-photos'
-    AND (storage.foldername(name))[1] ~* '^[0-9a-f-]{36}$'
-    AND user_has_shop_role(
-      (storage.foldername(name))[1]::UUID,
-      ARRAY['owner', 'admin', 'delivery']::user_role[]
-    )
+    AND CASE
+      WHEN (storage.foldername(name))[1] ~*
+        '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND name !~ '(^|/)\.{1,2}(/|$)'
+        AND POSITION(E'\\' IN name) = 0
+      THEN user_has_shop_role(
+        ((storage.foldername(name))[1])::UUID,
+        ARRAY['owner', 'admin', 'delivery']::user_role[]
+      )
+      ELSE FALSE
+    END
   );
 
 DROP POLICY IF EXISTS pod_photos_update_member ON storage.objects;
@@ -1150,17 +1371,29 @@ CREATE POLICY pod_photos_update_member ON storage.objects
   FOR UPDATE TO authenticated
   USING (
     bucket_id = 'pod-photos'
-    AND (storage.foldername(name))[1] ~* '^[0-9a-f-]{36}$'
-    AND user_has_shop_role(
-      (storage.foldername(name))[1]::UUID,
-      ARRAY['owner', 'admin', 'delivery']::user_role[]
-    )
+    AND CASE
+      WHEN (storage.foldername(name))[1] ~*
+        '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND name !~ '(^|/)\.{1,2}(/|$)'
+        AND POSITION(E'\\' IN name) = 0
+      THEN user_has_shop_role(
+        ((storage.foldername(name))[1])::UUID,
+        ARRAY['owner', 'admin', 'delivery']::user_role[]
+      )
+      ELSE FALSE
+    END
   )
   WITH CHECK (
     bucket_id = 'pod-photos'
-    AND (storage.foldername(name))[1] ~* '^[0-9a-f-]{36}$'
-    AND user_has_shop_role(
-      (storage.foldername(name))[1]::UUID,
-      ARRAY['owner', 'admin', 'delivery']::user_role[]
-    )
+    AND CASE
+      WHEN (storage.foldername(name))[1] ~*
+        '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND name !~ '(^|/)\.{1,2}(/|$)'
+        AND POSITION(E'\\' IN name) = 0
+      THEN user_has_shop_role(
+        ((storage.foldername(name))[1])::UUID,
+        ARRAY['owner', 'admin', 'delivery']::user_role[]
+      )
+      ELSE FALSE
+    END
   );

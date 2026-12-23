@@ -54,8 +54,9 @@ export default function InsightsPage() {
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const cutoff60 = localDaysAgoIso(60);
-    const cutoff30 = localDaysAgoIso(30);
+    // Inclusive calendar windows: today plus the previous 59 / 29 days.
+    const cutoff60 = localDaysAgoIso(59);
+    const cutoff30 = localDaysAgoIso(29);
 
     try {
       const invRows = await fetchAllRows<{
@@ -85,6 +86,7 @@ export default function InsightsPage() {
         invoice_id: string;
         product_id: string;
         qty_base: number;
+        free_qty_base: number;
       }> = [];
       for (const ids of chunkArray(
         invRows.map((r) => r.id),
@@ -94,16 +96,18 @@ export default function InsightsPage() {
           invoice_id: string;
           product_id: string;
           qty_base: number;
+          free_qty_base: number;
         }>(
           () =>
             supabase
               .from("invoice_items")
-              .select("invoice_id, product_id, qty_base")
+              .select("invoice_id, product_id, qty_base, free_qty_base")
               .in("invoice_id", ids)
               .order("id", { ascending: true }) as unknown as RangeQuery<{
               invoice_id: string;
               product_id: string;
               qty_base: number;
+              free_qty_base: number;
             }>
         );
         lineRows.push(...chunk);
@@ -118,7 +122,9 @@ export default function InsightsPage() {
         if (invDate >= cutoff30) {
           velocityMap.set(
             line.product_id,
-            (velocityMap.get(line.product_id) ?? 0) + line.qty_base
+            (velocityMap.get(line.product_id) ?? 0) +
+              Number(line.qty_base || 0) +
+              Number(line.free_qty_base || 0)
           );
         }
       }
