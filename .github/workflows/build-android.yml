@@ -103,7 +103,9 @@ jobs:
           if [ ! -f "$APK_IN" ]; then
             APK_IN="android/app/build/outputs/apk/release/app-release.apk"
           fi
-          APK_OUT="VyaparAI-ERP-v1.0.0-ManiPP.apk"
+          APP_VERSION=$(node -p "require('./package.json').version")
+          APK_OUT="VyaparAI-ERP-v${APP_VERSION}-ManiPP.apk"
+          echo "APK_OUT=$APK_OUT" >> "$GITHUB_ENV"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.jks
             ALIAS="${KEY_ALIAS:-vyapar}"
@@ -127,11 +129,11 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VyaparAI-ERP-v1.0.0-ManiPP
-          path: VyaparAI-ERP-v1.0.0-ManiPP.apk
+          name: VyaparAI-ERP-v${{ env.APP_VERSION }}-ManiPP
+          path: VyaparAI-ERP-v*-ManiPP.apk
 
       - name: Attach APK to GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: VyaparAI-ERP-v1.0.0-ManiPP.apk
+          files: VyaparAI-ERP-v*-ManiPP.apk

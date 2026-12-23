@@ -49,6 +49,34 @@
 
 ---
 
+## Deep Audit Round 3 — Clean Sweep, Update Prompt & Hardening (2026-12-23, `v1.1.0`)
+
+| Bug ID | Severity | Layer | File | Symptom / Gap | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **BUG-021** | P1 | FE / Dates | `src/lib/date/localDate.ts`, billing/dashboard/insights/inventory/reports/settings pages | UTC `toISOString().slice(0,10)` produced the previous day for IST entries before 05:30, misdating bills, reports, dashboard charts, and export filenames. | **FIXED** (shared local-calendar helpers used everywhere) |
+| **BUG-022** | P1 | Reports / Backup | `src/app/reports/page.tsx`, `src/lib/supabase/fetchAll.ts` | Supabase queries capped at 1,000 rows silently truncated GSTR-1, ledger exports, and full backups; full backup omitted `invoice_items`, `sales_orders`, `deliveries`, `shop_sequences`; errors were swallowed. | **FIXED** (paginated reads, chunked `.in()` lookups, error alert, complete backup) |
+| **BUG-023** | P2 | Analytics / Export | `src/lib/analytics/gstr1.ts` | GSTR-1 CSV did not escape commas/quotes/newlines in party names, corrupting columns. | **FIXED** (RFC-4180 field escaping + unit test) |
+| **BUG-024** | P1 | Khata | `src/app/khata/page.tsx` | Supplier/customer ledgers could record payment in the wrong direction; NaN/negative amounts accepted; switching parties mid-load could show stale ledger. | **FIXED** (party-type direction, explicit selector for `both`, finite positive amounts, request-ref guard, local ledger dates) |
+| **BUG-025** | P1 | Deliveries | `src/app/field/deliveries/page.tsx` | Marking `out_for_delivery` routed through completion modal; stale POD/signature/collection state persisted across deliveries; `failed` deliveries could write collection/POD data; invalid collected amounts accepted. | **FIXED** (status-only advance path, reset modal state, validate amount, delivered-only POD/collection fields, keyed signature pad) |
+| **BUG-026** | P1 | Field Orders | `src/app/field/orders/page.tsx`, `src/lib/offline/supabaseExecutor.ts`, `src/lib/validators/field.ts` | Clipboard rejections unhandled; order payloads not validated; estimated total ignored `calculateInvoiceTotals` / not persisted; qty input could be unsafe. | **FIXED** (safe clipboard, Zod validation, shared GST total engine, persisted `estimated_total`, safe integer qty) |
+| **BUG-027** | P1 | Purchases / SQL | `src/app/purchases/scan/page.tsx`, `supabase/migrations/0007_purchase_bill_hardening.sql` | AI numeric fields could parse to NaN; row discount % hidden/ignored; free packs not converted to base units; RPC trusted client `p_bill_total` and ignored `discount_percent`. | **FIXED** (safe parsing, visible discount input, row validation, base-unit free qty, hardened RPC with server-computed total) |
+| **BUG-028** | P1 | Offline Sync | `src/lib/offline/syncEngine.ts`, `src/components/layout/AppShell.tsx` | A single offline sync pass burned a retry on every queued item and could permanently fail the whole queue; queue did not auto-sync on app open/online/enqueue. | **FIXED** (transient network errors keep items pending without retry burn and stop pass; AppShell auto-drains on mount/online/enqueue) |
+| **BUG-029** | P2 | Settings | `src/app/settings/page.tsx` | Invite-code copy rejection unhandled; member updates were not scoped to `shop_id`; non-JSON AI config responses could crash; unknown provider metadata could crash preset lookup; admins could edit owner/disabled role UI. | **FIXED** (try/catch toasts, shop-scoped updates, guarded JSON/preset handling, role-safe controls) |
+| **BUG-030** | P1 | Security / PIN | `src/lib/auth/pinLock.ts`, `src/components/auth/PinLockOverlay.tsx` | 4-digit PIN had no brute-force throttling and used fast salted SHA-256. | **FIXED** (PBKDF2-SHA256 120k iterations, transparent legacy upgrade, 5-attempt/30s lockout in UI) |
+| **BUG-031** | P2 | Catalog | `src/app/catalog/page.tsx`, `src/types/database.ts`, `0007_purchase_bill_hardening.sql` | Public catalog allowed adding unlimited quantity regardless of stock. | **FIXED** (`available_qty_base` exposed, cart capped, low-stock label, max qty validator) |
+| **BUG-032** | P2 | Validation | `src/lib/validators/field.ts` | `deliveryUpdateSchema.pod_photo_url` required a URL but app stores relative Supabase storage paths. | **FIXED** (accepts safe storage path or HTTP(S) URL, rejects traversal) |
+| **BUG-033** | P1 | PWA / Release | `scripts/generate-version.mjs`, `next.config.ts`, `src/lib/update/versionCheck.ts`, `src/components/UpdatePrompt.tsx` | Installed/offline-first clients had no way to detect newly pushed builds or refresh caches. | **FIXED** (`version.json` + `buildId` polling on launch/focus/online/5min, modal **Update Now** clears SW/caches and reloads) |
+
+### Round 3 Verification
+- **TypeScript (`tsc --noEmit`)**: 0 errors.
+- **ESLint (`eslint src tests`)**: 0 errors.
+- **Vitest**: 13/13 test files, 50/50 tests passing (added `localDate`, `versionCheck`, GSTR-1 CSV escaping, sync transient-network, validator coverage).
+- **Static & Security Audit (`node scripts/bug-bounty-static.mjs`)**: 1 accepted P2 (CSP `'unsafe-inline'` for Next.js static hydration).
+- **Next.js static export build**: 20/20 pages generated, `out/version.json` matches inlined `NEXT_PUBLIC_BUILD_ID`.
+- **Not verified live**: migrations `0006`/`0007` on a live Postgres/Supabase instance, physical Android/Bluetooth thermal printer hardware, and Playwright Chromium E2E runtime.
+
+---
+
 ## Final Audit Scorecard
 - **Static & Security Scan (`node scripts/bug-bounty-static.mjs`)**: 0 P0/P1 findings (only accepted Next.js static CSP `'unsafe-inline'` note).
 - **Unit Tests (`vitest run`)**: 7/7 test files, 17/17 tests passing.

@@ -34,6 +34,7 @@ import {
   type ToastType,
 } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { toLocalDateIso } from "@/lib/date/localDate";
 import { useBarcodeScanner } from "@/hooks/useBarcodeScanner";
 import { exportInventoryToCsv } from "@/lib/inventory/csv";
 import { formatBaseUnits } from "@/lib/math/gstEngine";
@@ -345,7 +346,7 @@ export default function InventoryPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `vyapar-inventory-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `vyapar-inventory-${toLocalDateIso()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
     pushToast("success", "Inventory exported to CSV.");

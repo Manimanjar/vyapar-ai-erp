@@ -1,6 +1,7 @@
 import { offlineDb } from "@/lib/offline/db";
 import { syncEngine } from "@/lib/offline/syncEngine";
 import { getSupabaseClient } from "@/lib/supabase/client";
+import { fetchAllRows, type RangeQuery } from "@/lib/supabase/fetchAll";
 import type { Party, PartyType } from "@/types/database";
 
 export interface CreatePartyInput {
@@ -20,17 +21,26 @@ export async function syncPartiesFromSupabase(shopId: string): Promise<Party[]> 
     return offlineDb.parties.where("shop_id").equals(shopId).toArray();
   }
 
-  const { data, error } = await supabase
-    .from("parties")
-    .select("*")
-    .eq("shop_id", shopId)
-    .order("name", { ascending: true });
+  let data: Party[] | null = null;
+  try {
+    data = await fetchAllRows<Party>(
+      () =>
+        supabase
+          .from("parties")
+          .select("*")
+          .eq("shop_id", shopId)
+          .order("name", { ascending: true })
+          .order("id", { ascending: true }) as unknown as RangeQuery<Party>
+    );
+  } catch {
+    data = null;
+  }
 
-  if (error || !data) {
+  if (!data) {
     return offlineDb.parties.where("shop_id").equals(shopId).toArray();
   }
 
-  const typed = data as Party[];
+  const typed = data;
   // Keep locally created parties still awaiting sync (offline-first).
   const queued = await offlineDb.syncQueue
     .where("status")

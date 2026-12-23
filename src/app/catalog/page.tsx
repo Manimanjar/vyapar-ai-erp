@@ -63,14 +63,26 @@ function CatalogContent() {
     void loadCatalog();
   }, [loadCatalog]);
 
+  const catalogStock = (product: PublicCatalogProduct): number => {
+    if (
+      typeof product.available_qty_base === "number" &&
+      Number.isFinite(product.available_qty_base)
+    ) {
+      return Math.max(0, Math.floor(product.available_qty_base));
+    }
+    return Number.MAX_SAFE_INTEGER;
+  };
+
   const addToCart = (product: PublicCatalogProduct) => {
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.product.id === product.id);
       if (idx >= 0) {
+        const maxStock = catalogStock(product);
         return prev.map((c, i) =>
-          i === idx ? { ...c, qty: c.qty + 1 } : c
+          i === idx ? { ...c, qty: Math.min(c.qty + 1, maxStock) } : c
         );
       }
+      if (catalogStock(product) < 1) return prev;
       return [...prev, { product, qty: 1 }];
     });
   };
@@ -161,31 +173,47 @@ function CatalogContent() {
       ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2">
-        {(catalog?.products ?? []).map((prod) => (
-          <Card key={prod.id}>
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <p className="font-semibold text-white">{prod.name}</p>
-                <p className="text-xs text-slate-400">
-                  {prod.pack_unit} • GST {prod.gst_rate}% • MRP ₹
-                  {Number(prod.mrp).toFixed(2)}
-                </p>
-                <p className="mt-1 text-sm font-bold text-indigo-400">
-                  ₹{Number(prod.sale_rate).toFixed(2)}
-                </p>
+        {(catalog?.products ?? []).map((prod) => {
+          const inCartQty =
+            cart.find((c) => c.product.id === prod.id)?.qty ?? 0;
+          const stock = catalogStock(prod);
+          const atStockCap = inCartQty >= stock;
+          return (
+            <Card key={prod.id}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-white">{prod.name}</p>
+                  <p className="text-xs text-slate-400">
+                    {prod.pack_unit} • GST {prod.gst_rate}% • MRP ₹
+                    {Number(prod.mrp).toFixed(2)}
+                  </p>
+                  <p className="mt-1 text-sm font-bold text-indigo-400">
+                    ₹{Number(prod.sale_rate).toFixed(2)}
+                  </p>
+                  {typeof prod.available_qty_base === "number" &&
+                  prod.available_qty_base <= 10 ? (
+                    <p className="mt-1 text-xs text-amber-400">
+                      Only {stock} left
+                    </p>
+                  ) : null}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!prod.in_stock || stock < 1 || atStockCap}
+                  onClick={() => addToCart(prod)}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {!prod.in_stock || stock < 1
+                    ? "Out"
+                    : atStockCap
+                      ? "Max"
+                      : "Add"}
+                </Button>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={!prod.in_stock}
-                onClick={() => addToCart(prod)}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {prod.in_stock ? "Add" : "Out"}
-              </Button>
-            </div>
-          </Card>
-        ))}
+            </Card>
+          );
+        })}
       </div>
 
       {cart.length > 0 ? (

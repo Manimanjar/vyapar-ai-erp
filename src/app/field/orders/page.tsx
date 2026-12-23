@@ -25,7 +25,9 @@ import {
   type ToastType,
 } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { calculateInvoiceTotals, toSafeNonNegativeInt } from "@/lib/math/gstEngine";
 import { syncEngine } from "@/lib/offline/syncEngine";
+import { salesOrderSchema } from "@/lib/validators/field";
 import {
   listInventoryWithBatches,
   syncInventoryFromSupabase,
@@ -126,10 +128,43 @@ export default function FieldOrdersPage() {
       process.env.NEXT_PUBLIC_APP_URL?.trim() ||
       (typeof window !== "undefined" ? window.location.origin : "");
     const url = `${base.replace(/\/$/, "")}/catalog/?shop=${shop.slug}`;
-    await navigator.clipboard.writeText(url);
-    setCopiedLink(true);
-    pushToast("success", "B2B Catalog link copied!");
-    window.setTimeout(() => setCopiedLink(false), 2000);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      pushToast("success", "B2B Catalog link copied!");
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      pushToast("error", "Could not copy link. Copy it manually from the browser.");
+    }
+  };
+
+  const estimateOrderTotal = (items: Array<{ product_id: string; qty_base: number }>): number => {
+    if (!shop || items.length === 0) return 0;
+    const lines = items.flatMap((item) => {
+      const inv = inventory.find((i) => i.product.id === item.product_id);
+      if (!inv) return [];
+      const batch = inv.nearestValidBatch ?? inv.batches[0];
+      const rate = batch?.sale_rate ?? batch?.mrp ?? 0;
+      return [
+        {
+          qtyBase: item.qty_base,
+          unitRateBase: rate,
+          gstRate: inv.product.gst_rate,
+          taxMode: inv.product.tax_mode,
+        },
+      ];
+    });
+    if (lines.length === 0) return 0;
+    try {
+      const totals = calculateInvoiceTotals(
+        lines,
+        shop.state_code,
+        selectedParty?.state_code ?? shop.state_code
+      );
+      return Number(totals.grandTotal);
+    } catch {
+      return 0;
+    }
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -143,6 +178,26 @@ export default function FieldOrdersPage() {
       return;
     }
 
+    const parsedOrder = salesOrderSchema.safeParse({
+      shop_id: shop.id,
+      order_source: "field_salesman" as const,
+      party_id: selectedParty?.id ?? null,
+      customer_name: finalName,
+      customer_phone: finalPhone,
+      items: orderItems,
+      gps_lat: gps?.lat ?? null,
+      gps_lng: gps?.lng ?? null,
+    });
+    if (!parsedOrder.success) {
+      pushToast(
+        "error",
+        parsedOrder.error.issues[0]?.message ?? "Please review order items."
+      );
+      return;
+    }
+    const order = parsedOrder.data;
+    const estimatedTotal = estimateOrderTotal(order.items);
+
     setSubmitting(true);
     try {
       const supabase = getSupabaseClient();
@@ -151,16 +206,16 @@ export default function FieldOrdersPage() {
 
       if (isOnline && supabase) {
         const { error } = await supabase.from("sales_orders").insert({
-          shop_id: shop.id,
-          order_source: "field_salesman",
-          party_id: selectedParty?.id ?? null,
-          customer_name: finalName,
-          customer_phone: finalPhone,
-          items_json: orderItems,
-          estimated_total: 0,
+          shop_id: order.shop_id,
+          order_source: order.order_source,
+          party_id: order.party_id ?? null,
+          customer_name: order.customer_name,
+          customer_phone: order.customer_phone ?? null,
+          items_json: order.items,
+          estimated_total: estimatedTotal,
           status: "pending",
-          gps_lat: gps?.lat ?? null,
-          gps_lng: gps?.lng ?? null,
+          gps_lat: order.gps_lat ?? null,
+          gps_lng: order.gps_lng ?? null,
         });
         if (error) {
           pushToast("error", error.message);
@@ -169,14 +224,8 @@ export default function FieldOrdersPage() {
         pushToast("success", "Field sales order submitted.");
       } else {
         await syncEngine.enqueue("sales_order", {
-          shop_id: shop.id,
-          order_source: "field_salesman",
-          party_id: selectedParty?.id ?? null,
-          customer_name: finalName,
-          customer_phone: finalPhone,
-          items: orderItems,
-          gps_lat: gps?.lat ?? null,
-          gps_lng: gps?.lng ?? null,
+          ...order,
+          estimated_total: estimatedTotal,
         });
         pushToast("info", "Offline: Field order queued for sync.");
       }
@@ -366,7 +415,7 @@ export default function FieldOrdersPage() {
                                       ...row,
                                       qty_base: Math.max(
                                         1,
-                                        Number(e.target.value)
+                                        toSafeNonNegativeInt(e.target.value)
                                       ),
                                     }
                                   : row

@@ -16,10 +16,16 @@ vi.mock("@/lib/supabase/client", () => ({
     from: (table: string) => ({
       select: () => ({
         eq: () => ({
-          order: async () => ({
-            data:
-              table === "products" ? serverState.products : serverState.batches,
-            error: null,
+          order: () => ({
+            order: () => ({
+              range: async (from: number, to: number) => {
+                const rows =
+                  table === "products"
+                    ? serverState.products
+                    : serverState.batches;
+                return { data: rows.slice(from, to + 1), error: null };
+              },
+            }),
           }),
         }),
       }),

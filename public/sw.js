@@ -1,4 +1,4 @@
-const CACHE_NAME = "vyapar-ai-erp-v1.0.2";
+const CACHE_NAME = "vyapar-ai-erp-v1.1.0";
 const PRECACHE_URLS = [
   "/",
   "/login/",
@@ -60,6 +60,34 @@ self.addEventListener("fetch", (event) => {
 
   if (url.origin !== self.location.origin) return;
 
+  // Version probes and the service worker itself must always come from the
+  // network so update prompts see fresh deployments immediately.
+  if (url.pathname === "/version.json" || url.pathname === "/sw.js") {
+    return;
+  }
+
+  // Network-first for navigations: online users always receive the latest
+  // exported HTML, while offline navigation still falls back to precache.
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(async () => {
+          const cached =
+            (await caches.match(request, { ignoreSearch: true })) ||
+            (await caches.match("/"));
+          return cached || new Response("Offline", { status: 503 });
+        })
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(request, { ignoreSearch: true }).then((cached) => {
       if (cached) return cached;
@@ -71,12 +99,7 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => {
-          if (request.mode === "navigate") {
-            return caches.match("/");
-          }
-          return new Response("Offline", { status: 503 });
-        });
+        .catch(() => new Response("Offline", { status: 503 }));
     })
   );
 });

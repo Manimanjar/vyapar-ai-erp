@@ -43,6 +43,26 @@ const PERMANENT_ERROR_CODES = new Set([
   "RATE_LIMIT_EXCEEDED",
 ]);
 
+const TRANSIENT_NETWORK_PATTERNS = [
+  "failed to fetch",
+  "networkerror",
+  "network request failed",
+  "load failed",
+  "fetch failed",
+  "timeout",
+  "timed out",
+  "offline",
+  "socket",
+  "econn",
+  "enotfound",
+  "supabase client is not configured",
+];
+
+function isTransientNetworkError(message: string): boolean {
+  const msg = message.toLowerCase();
+  return TRANSIENT_NETWORK_PATTERNS.some((pattern) => msg.includes(pattern));
+}
+
 function extractErrorDetails(error: unknown): {
   code: string;
   message: string;
@@ -139,6 +159,9 @@ export class OfflineSyncEngine {
     };
 
     const id = await this.db.syncQueue.add(item);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("vyapar:sync-enqueued"));
+    }
     return { ...item, id };
   }
 
@@ -207,6 +230,20 @@ export class OfflineSyncEngine {
           synced += 1;
         } catch (err: unknown) {
           const { code, message } = extractErrorDetails(err);
+
+          // Connectivity loss is not a per-item failure: return this item to
+          // pending without burning a retry and stop draining the queue until
+          // the next online/enqueue trigger. Otherwise a single offline pass
+          // over the whole queue would permanently fail every pending item.
+          if (isTransientNetworkError(message)) {
+            await this.db.syncQueue.update(item.id, {
+              status: "pending",
+              errorCode: code,
+              errorMessage: message,
+            });
+            break;
+          }
+
           const isConflict =
             CONFLICT_ERROR_CODES.has(code) ||
             Array.from(CONFLICT_ERROR_CODES).some((c) => message.includes(c));

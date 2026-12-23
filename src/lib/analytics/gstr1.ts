@@ -137,13 +137,34 @@ export function buildGstr1Report(
   };
 }
 
+function csvField(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function csvRow(fields: string[]): string {
+  return fields.map(csvField).join(",");
+}
+
 export function gstr1ToCsv(report: Gstr1Report): string {
   const lines: string[] = [
-    "SECTION,Invoice/HSN,Date/Qty,Party/GSTIN,Taxable,CGST,SGST,IGST,Total",
+    csvRow([
+      "SECTION",
+      "Invoice/HSN",
+      "Date/Qty",
+      "Party/GSTIN",
+      "Taxable",
+      "CGST",
+      "SGST",
+      "IGST",
+      "Total",
+    ]),
   ];
   for (const row of report.b2b) {
     lines.push(
-      [
+      csvRow([
         "B2B",
         row.invoiceNo,
         row.invoiceDate,
@@ -153,11 +174,11 @@ export function gstr1ToCsv(report: Gstr1Report): string {
         row.sgst,
         row.igst,
         row.grandTotal,
-      ].join(",")
+      ])
     );
   }
   lines.push(
-    [
+    csvRow([
       "B2C_SUMMARY",
       `${report.b2c.invoiceCount} invoices`,
       "",
@@ -167,11 +188,11 @@ export function gstr1ToCsv(report: Gstr1Report): string {
       report.b2c.sgst,
       report.b2c.igst,
       report.b2c.grandTotal,
-    ].join(",")
+    ])
   );
   for (const h of report.hsn) {
     lines.push(
-      [
+      csvRow([
         "HSN",
         h.hsnCode,
         String(h.totalQtyBase),
@@ -181,7 +202,7 @@ export function gstr1ToCsv(report: Gstr1Report): string {
         h.sgst,
         h.igst,
         h.totalValue,
-      ].join(",")
+      ])
     );
   }
   return `${lines.join("\n")}\n`;

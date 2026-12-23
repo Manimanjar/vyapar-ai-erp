@@ -59,6 +59,7 @@ import {
   printEscPosOverBluetooth,
 } from "@/lib/printer/bluetoothPrinter";
 import { buildEscPosReceipt } from "@/lib/printer/escpos";
+import { toLocalDateIso } from "@/lib/date/localDate";
 import {
   getBatchExpiryStatus,
   listInventoryWithBatches,
@@ -557,7 +558,7 @@ export default function BillingPage() {
     }
 
     const today = new Date();
-    const invoiceDate = today.toISOString().slice(0, 10);
+    const invoiceDate = toLocalDateIso(today);
     const fyCode = getIndianFYCode(today);
 
     setSubmitting(true);
@@ -1084,7 +1085,7 @@ export default function BillingPage() {
                         shopGstin: shop?.gstin,
                         shopPhone: shop?.phone,
                         invoiceNo: outcome.invoiceNo,
-                        invoiceDate: new Date().toISOString().slice(0, 10),
+                        invoiceDate: toLocalDateIso(),
                         partyName: selectedParty?.name ?? "Walk-in Cash",
                         items: cart.map((l, idx) => ({
                           name: l.product.name,
@@ -1142,7 +1143,7 @@ export default function BillingPage() {
                       shopUpiId: shop?.upi_id,
                       showBrandFooter: shop?.show_brand_footer ?? true,
                       invoiceNo: outcome.invoiceNo,
-                      invoiceDate: new Date().toISOString().slice(0, 10),
+                      invoiceDate: toLocalDateIso(),
                       partyName: selectedParty?.name ?? "Walk-in Cash",
                       partyGstin: selectedParty?.gstin,
                       partyStateCode: selectedParty?.state_code,
@@ -1184,7 +1185,7 @@ export default function BillingPage() {
                       outcome.grandTotal,
                       {
                         itemCount: cart.length,
-                        invoiceDate: new Date().toISOString().slice(0, 10),
+                        invoiceDate: toLocalDateIso(),
                         upiId: shop?.upi_id ?? null,
                       }
                     );
@@ -1222,7 +1223,7 @@ export default function BillingPage() {
             shopUpiId={shop?.upi_id}
             showBrandFooter={shop?.show_brand_footer ?? true}
             invoiceNo={outcome.invoiceNo}
-            invoiceDate={new Date().toISOString().slice(0, 10)}
+            invoiceDate={toLocalDateIso()}
             partyName={selectedParty?.name ?? "Walk-in Cash"}
             items={cart.map((l, idx) => ({
               name: l.product.name,

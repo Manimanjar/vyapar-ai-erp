@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGstr1Report } from "@/lib/analytics/gstr1";
+import { buildGstr1Report, gstr1ToCsv } from "@/lib/analytics/gstr1";
 import type { Invoice, InvoiceItem } from "@/types/database";
 
 const SAMPLE_INVOICES: Invoice[] = [
@@ -105,5 +105,18 @@ describe("gstr1", () => {
     expect(report.hsn[0]?.hsnCode).toBe("3004");
     expect(report.hsn[0]?.totalQtyBase).toBe(15);
     expect(report.hsn[0]?.taxableValue).toBe("150.00");
+  });
+
+  it("escapes commas, quotes and newlines in CSV output", () => {
+    const invoices: Invoice[] = [
+      {
+        ...SAMPLE_INVOICES[0]!,
+        party_name_snapshot: 'Sharma, "Medical"\nStore',
+      },
+    ];
+    const csv = gstr1ToCsv(buildGstr1Report(invoices, []));
+    expect(csv).toContain(
+      'B2B,INV-26-27-00001,2026-12-05,"Sharma, ""Medical""\nStore (27AABCU9603R1ZM)",100.00,6.00,6.00,0.00,112.00'
+    );
   });
 });

@@ -1,14 +1,26 @@
 const PIN_STORAGE_KEY = "vyapar_pin_config";
+const PIN_FAILURE_KEY = "vyapar_pin_failures";
+
+export const PIN_MAX_ATTEMPTS = 5;
+export const PIN_LOCKOUT_MS = 30_000;
+const PBKDF2_ITERATIONS = 120_000;
 
 export interface StoredPinConfig {
   salt: string;
   hash: string;
   idleMinutes: number;
+  algorithm?: "pbkdf2-sha256" | "sha256";
+  iterations?: number;
 }
 
 export interface PinLockStatus {
   enabled: boolean;
   idleMinutes: number;
+}
+
+interface PinFailureState {
+  count: number;
+  lockedUntil: number;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -17,10 +29,95 @@ function bytesToHex(bytes: Uint8Array): string {
     .join("");
 }
 
-async function hashPinWithSalt(pin: string, salt: string): Promise<string> {
+async function hashPinLegacySha256(
+  pin: string,
+  salt: string
+): Promise<string> {
   const encoded = new TextEncoder().encode(`${salt}:${pin}`);
   const digest = await crypto.subtle.digest("SHA-256", encoded);
   return bytesToHex(new Uint8Array(digest));
+}
+
+async function hashPinPbkdf2(
+  pin: string,
+  salt: string,
+  iterations: number
+): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(pin),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: new TextEncoder().encode(salt),
+      iterations,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+function readFailureState(): PinFailureState {
+  if (typeof window === "undefined") {
+    return { count: 0, lockedUntil: 0 };
+  }
+  const raw = window.localStorage.getItem(PIN_FAILURE_KEY);
+  if (!raw) return { count: 0, lockedUntil: 0 };
+  try {
+    const parsed = JSON.parse(raw) as Partial<PinFailureState>;
+    const count =
+      typeof parsed.count === "number" && parsed.count > 0
+        ? Math.floor(parsed.count)
+        : 0;
+    const lockedUntil =
+      typeof parsed.lockedUntil === "number" && parsed.lockedUntil > 0
+        ? parsed.lockedUntil
+        : 0;
+    if (lockedUntil > 0 && Date.now() >= lockedUntil) {
+      window.localStorage.removeItem(PIN_FAILURE_KEY);
+      return { count: 0, lockedUntil: 0 };
+    }
+    return { count, lockedUntil };
+  } catch {
+    return { count: 0, lockedUntil: 0 };
+  }
+}
+
+function writeFailureState(state: PinFailureState): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(PIN_FAILURE_KEY, JSON.stringify(state));
+}
+
+function recordPinFailure(): void {
+  const current = readFailureState();
+  const nextCount = current.count + 1;
+  const lockedUntil =
+    nextCount >= PIN_MAX_ATTEMPTS ? Date.now() + PIN_LOCKOUT_MS : 0;
+  writeFailureState({
+    count: lockedUntil > 0 ? 0 : nextCount,
+    lockedUntil,
+  });
+}
+
+function resetPinFailures(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(PIN_FAILURE_KEY);
+}
+
+export function getPinLockoutRemainingMs(): number {
+  const state = readFailureState();
+  return Math.max(0, state.lockedUntil - Date.now());
+}
+
+export function getRemainingPinAttempts(): number {
+  const state = readFailureState();
+  return Math.max(0, PIN_MAX_ATTEMPTS - state.count);
 }
 
 export function getPinConfig(): PinLockStatus {
@@ -48,6 +145,20 @@ export function getPinConfig(): PinLockStatus {
   return { enabled: false, idleMinutes: 5 };
 }
 
+async function writePinConfig(pin: string, idleMinutes: number): Promise<void> {
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  const salt = bytesToHex(saltBytes);
+  const hash = await hashPinPbkdf2(pin, salt, PBKDF2_ITERATIONS);
+  const config: StoredPinConfig = {
+    salt,
+    hash,
+    idleMinutes: Math.max(1, Math.min(120, Math.floor(idleMinutes))),
+    algorithm: "pbkdf2-sha256",
+    iterations: PBKDF2_ITERATIONS,
+  };
+  window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(config));
+}
+
 export async function setPinLock(
   pin: string,
   idleMinutes = 5
@@ -55,25 +166,36 @@ export async function setPinLock(
   if (!/^\d{4}$/.test(pin)) {
     throw new Error("PIN must be exactly 4 digits");
   }
-  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
-  const salt = bytesToHex(saltBytes);
-  const hash = await hashPinWithSalt(pin, salt);
-  const config: StoredPinConfig = {
-    salt,
-    hash,
-    idleMinutes: Math.max(1, Math.min(120, Math.floor(idleMinutes))),
-  };
-  window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(config));
+  await writePinConfig(pin, idleMinutes);
+  resetPinFailures();
 }
 
 export async function verifyPinLock(pin: string): Promise<boolean> {
   if (typeof window === "undefined") return false;
+  if (!/^\d{4}$/.test(pin)) return false;
+  if (getPinLockoutRemainingMs() > 0) return false;
   const raw = window.localStorage.getItem(PIN_STORAGE_KEY);
   if (!raw) return false;
   try {
     const parsed = JSON.parse(raw) as StoredPinConfig;
-    const candidate = await hashPinWithSalt(pin, parsed.salt);
-    return candidate === parsed.hash;
+    const isPbkdf2 =
+      parsed.algorithm === "pbkdf2-sha256" &&
+      typeof parsed.iterations === "number" &&
+      parsed.iterations > 0;
+    const candidate = isPbkdf2
+      ? await hashPinPbkdf2(pin, parsed.salt, parsed.iterations as number)
+      : await hashPinLegacySha256(pin, parsed.salt);
+    if (candidate !== parsed.hash) {
+      recordPinFailure();
+      return false;
+    }
+    resetPinFailures();
+    if (!isPbkdf2) {
+      // Transparently upgrade legacy salted-SHA-256 PIN hashes on successful
+      // unlock without changing the user's PIN or idle timeout.
+      await writePinConfig(pin, parsed.idleMinutes || 5);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -82,5 +204,6 @@ export async function verifyPinLock(pin: string): Promise<boolean> {
 export function clearPinLock(): void {
   if (typeof window !== "undefined") {
     window.localStorage.removeItem(PIN_STORAGE_KEY);
+    window.localStorage.removeItem(PIN_FAILURE_KEY);
   }
 }

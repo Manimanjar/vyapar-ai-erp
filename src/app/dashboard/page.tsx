@@ -14,6 +14,8 @@ import { RoleGuard } from "@/components/auth/RoleGuard";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge, Card } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { toLocalDateIso, localDaysAgoIso } from "@/lib/date/localDate";
+import { fetchAllRows, type RangeQuery } from "@/lib/supabase/fetchAll";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import type { AuditLog, Batch, Invoice } from "@/types/database";
 
@@ -43,29 +45,47 @@ export default function DashboardPage() {
     const supabase = getSupabaseClient();
     if (!supabase || !shop) return;
 
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const sevenDaysAgo = new Date(Date.now() - 6 * 86400_000)
-      .toISOString()
-      .slice(0, 10);
+    const todayIso = toLocalDateIso();
+    const sevenDaysAgo = localDaysAgoIso(6);
+
+    let invoices: Invoice[] = [];
+    let batches: Batch[] = [];
+    let ordCount: number | null = 0;
+    let delCount: number | null = 0;
+    let auditData: AuditLog[] | null = null;
+    try {
+      [invoices, batches] = await Promise.all([
+        fetchAllRows<Invoice>(
+          () =>
+            supabase
+              .from("invoices")
+              .select("*")
+              .eq("shop_id", shop.id)
+              .eq("status", "posted")
+              .gte("invoice_date", sevenDaysAgo)
+              .order("invoice_date", { ascending: true })
+              .order("id", { ascending: true }) as unknown as RangeQuery<Invoice>
+        ),
+        fetchAllRows<Batch>(
+          () =>
+            supabase
+              .from("batches")
+              .select("*")
+              .eq("shop_id", shop.id)
+              .eq("is_active", true)
+              .order("id", { ascending: true }) as unknown as RangeQuery<Batch>
+        ),
+      ]);
+    } catch {
+      invoices = [];
+      batches = [];
+    }
 
     const [
-      { data: invData },
-      { data: batchData },
-      { count: ordCount },
-      { count: delCount },
-      { data: auditData },
+      { count: pendingOrderCount },
+      { count: pendingDeliveryCount },
+      { data: recentAudit },
     ] = await Promise.all([
-      supabase
-        .from("invoices")
-        .select("*")
-        .eq("shop_id", shop.id)
-        .eq("status", "posted")
-        .gte("invoice_date", sevenDaysAgo),
-      supabase
-        .from("batches")
-        .select("*")
-        .eq("shop_id", shop.id)
-        .eq("is_active", true),
       supabase
         .from("sales_orders")
         .select("id", { count: "exact", head: true })
@@ -83,8 +103,9 @@ export default function DashboardPage() {
         .order("created_at", { ascending: false })
         .limit(8),
     ]);
-
-    const invoices = (invData as Invoice[] | null) ?? [];
+    ordCount = pendingOrderCount;
+    delCount = pendingDeliveryCount;
+    auditData = recentAudit as AuditLog[] | null;
     let tSales = new Decimal(0);
     let cash = new Decimal(0);
     let upi = new Decimal(0);
@@ -93,7 +114,7 @@ export default function DashboardPage() {
 
     const dayTotals = new Map<string, Decimal>();
     for (let i = 6; i >= 0; i -= 1) {
-      const d = new Date(Date.now() - i * 86400_000).toISOString().slice(0, 10);
+      const d = localDaysAgoIso(i);
       dayTotals.set(d, new Decimal(0));
     }
 
@@ -130,7 +151,6 @@ export default function DashboardPage() {
       }))
     );
 
-    const batches = (batchData as Batch[] | null) ?? [];
     let pVal = new Decimal(0);
     let mVal = new Decimal(0);
     for (const b of batches) {
@@ -142,7 +162,7 @@ export default function DashboardPage() {
 
     setPendingOrders(ordCount ?? 0);
     setPendingDeliveries(delCount ?? 0);
-    setAuditLogs((auditData as AuditLog[] | null) ?? []);
+    setAuditLogs(auditData ?? []);
   }, [shop]);
 
   useEffect(() => {

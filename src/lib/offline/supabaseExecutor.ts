@@ -6,6 +6,7 @@ import type {
 } from "@/lib/offline/db";
 import type { SyncExecutor } from "@/lib/offline/syncEngine";
 import { getSupabaseClient } from "@/lib/supabase/client";
+import { salesOrderSchema } from "@/lib/validators/field";
 import type { SalesOrderInput } from "@/lib/validators/field";
 import type {
   CommitPurchaseBillParams,
@@ -49,7 +50,14 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
   }
 
   if (item.operationType === "sales_order") {
-    const p = item.payload as SalesOrderInput;
+    const raw = item.payload as Partial<SalesOrderInput>;
+    const parsed = salesOrderSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(
+        `INVALID_INPUT: ${parsed.error.issues[0]?.message ?? "Malformed field order payload"}`
+      );
+    }
+    const p = parsed.data;
     const { error } = await supabase.from("sales_orders").insert({
       shop_id: p.shop_id,
       order_source: p.order_source,
@@ -57,7 +65,9 @@ export const executeSyncItemWithSupabase: SyncExecutor = async (
       customer_name: p.customer_name,
       customer_phone: p.customer_phone ?? null,
       items_json: p.items,
-      estimated_total: 0,
+      estimated_total: Number.isFinite(p.estimated_total)
+        ? p.estimated_total
+        : 0,
       status: "pending",
       gps_lat: p.gps_lat ?? null,
       gps_lng: p.gps_lng ?? null,

@@ -26,7 +26,7 @@ import {
   type ToastType,
 } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
-import { calculateInvoiceTotals } from "@/lib/math/gstEngine";
+import { calculateInvoiceTotals, toSafeNonNegativeInt } from "@/lib/math/gstEngine";
 import { compressImageFile } from "@/lib/media/compressImage";
 import { syncEngine } from "@/lib/offline/syncEngine";
 import {
@@ -74,6 +74,27 @@ function createEmptyRow(): PurchaseRow {
     discountPercent: "0",
     confidence: 1,
   };
+}
+
+function safeInputNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function safeNonNegativeDecimal(value: unknown, fallback: number): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.round(n * 100) / 100;
+}
+
+function decimalString(value: unknown, fallback: number): string {
+  return String(safeNonNegativeDecimal(value, fallback));
 }
 
 export default function PurchaseScanPage() {
@@ -221,21 +242,28 @@ export default function PurchaseScanPage() {
 
       const mappedRows: PurchaseRow[] = (data.items ?? []).map((it) => {
         const matchedProd = fuzzyMatchProduct(it.name);
+        const mrp = safeNonNegativeDecimal(it.mrp, 0);
         return {
           rowId: crypto.randomUUID(),
           productId: matchedProd?.id ?? null,
-          name: it.name,
-          batchNo: it.batchNo,
-          expiryDate: it.expiryDate,
-          hsnCode: it.hsnCode,
-          qtyPacks: Math.max(1, it.qtyPacks || 1),
-          freeQtyPacks: Math.max(0, it.freeQtyPacks || 0),
-          mrp: String(it.mrp),
-          purchaseRate: String(it.purchaseRate),
-          saleRate: String(it.mrp),
-          gstRate: String(it.gstRate),
-          discountPercent: String(it.discountPercent),
-          confidence: it.confidence,
+          name: it.name ?? "",
+          batchNo: it.batchNo ?? "",
+          expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(it.expiryDate ?? "")
+            ? it.expiryDate
+            : "",
+          hsnCode: it.hsnCode ?? "",
+          qtyPacks: safeInputNumber(it.qtyPacks, 1, 1, 1_000_000),
+          freeQtyPacks: safeInputNumber(it.freeQtyPacks, 0, 0, 1_000_000),
+          mrp: String(mrp),
+          purchaseRate: decimalString(it.purchaseRate, 0),
+          saleRate: decimalString(it.mrp ?? it.purchaseRate, mrp),
+          gstRate: String(safeNonNegativeDecimal(it.gstRate, 12)),
+          discountPercent: String(
+            safeNonNegativeDecimal(it.discountPercent, 0)
+          ),
+          confidence: Number.isFinite(it.confidence)
+            ? Math.min(1, Math.max(0, it.confidence))
+            : 1,
         };
       });
 
@@ -283,28 +311,106 @@ export default function PurchaseScanPage() {
       return;
     }
 
+    const items = [];
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const r = rows[idx];
+      const name = r.name.trim();
+      if (!name) {
+        pushToast("error", `Row #${idx + 1}: item name is required.`);
+        return;
+      }
+      const qtyPacks = toSafeNonNegativeInt(r.qtyPacks);
+      if (qtyPacks < 1) {
+        pushToast("error", `Row #${idx + 1}: quantity must be at least 1 pack.`);
+        return;
+      }
+      const freePacks = toSafeNonNegativeInt(r.freeQtyPacks);
+      const expiryDate = r.expiryDate.trim();
+      if (expiryDate && !/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
+        pushToast("error", `Row #${idx + 1}: expiry date must be YYYY-MM-DD.`);
+        return;
+      }
+      const gstRate = Number(r.gstRate);
+      const discountPercent = Number(r.discountPercent || 0);
+      const mrp = Number(r.mrp || 0);
+      const purchaseRate = Number(r.purchaseRate || 0);
+      const saleRate = Number(r.saleRate || 0);
+      if (
+        !Number.isFinite(gstRate) ||
+        gstRate < 0 ||
+        gstRate > 100
+      ) {
+        pushToast("error", `Row #${idx + 1}: GST % must be between 0 and 100.`);
+        return;
+      }
+      if (
+        !Number.isFinite(discountPercent) ||
+        discountPercent < 0 ||
+        discountPercent > 100
+      ) {
+        pushToast(
+          "error",
+          `Row #${idx + 1}: discount % must be between 0 and 100.`
+        );
+        return;
+      }
+      if (
+        !Number.isFinite(mrp) ||
+        mrp < 0 ||
+        !Number.isFinite(purchaseRate) ||
+        purchaseRate < 0 ||
+        !Number.isFinite(saleRate) ||
+        saleRate < 0
+      ) {
+        pushToast(
+          "error",
+          `Row #${idx + 1}: rates must be valid non-negative numbers.`
+        );
+        return;
+      }
+      const linkedProduct = r.productId
+        ? products.find((p) => p.id === r.productId)
+        : undefined;
+      const conversionFactor =
+        linkedProduct && Number.isInteger(linkedProduct.conversion_factor)
+          ? Math.max(1, linkedProduct.conversion_factor)
+          : 1;
+      // RPC expects free stock in base units while paid qty is sent in packs
+      // and multiplied by the product's conversion factor server-side.
+      const freeQtyBase = freePacks * conversionFactor;
+
+      items.push({
+        product_id: r.productId,
+        name,
+        hsn_code: r.hsnCode.trim() || null,
+        gst_rate: gstRate,
+        tax_mode: "exclusive" as const,
+        pack_unit: linkedProduct?.pack_unit ?? "PACK",
+        loose_unit: linkedProduct?.loose_unit ?? "UNIT",
+        conversion_factor: conversionFactor,
+        batch_no: r.batchNo.trim() || "B001",
+        expiry_date: expiryDate || null,
+        mrp,
+        purchase_rate: purchaseRate,
+        sale_rate: saleRate || mrp,
+        qty_packs: qtyPacks,
+        free_qty_base: freeQtyBase,
+        discount_percent: Math.round(discountPercent * 100) / 100,
+      });
+    }
+
+    const billTotal = Number(totals.grandTotal);
+    if (!Number.isFinite(billTotal) || billTotal < 0) {
+      pushToast("error", "Bill total is invalid. Check row rates and taxes.");
+      return;
+    }
+
     const payload = {
       p_shop_id: shop.id,
       p_supplier_id: supplierId || null,
       p_bill_no: billNo.trim(),
-      p_bill_total: Number(totals.grandTotal),
-      p_items: rows.map((r) => ({
-        product_id: r.productId,
-        name: r.name.trim(),
-        hsn_code: r.hsnCode.trim() || null,
-        gst_rate: Number(r.gstRate || 0),
-        tax_mode: "exclusive" as const,
-        pack_unit: "PACK",
-        loose_unit: "UNIT",
-        conversion_factor: 1,
-        batch_no: r.batchNo.trim() || "B001",
-        expiry_date: r.expiryDate.trim() || null,
-        mrp: Number(r.mrp || 0),
-        purchase_rate: Number(r.purchaseRate || 0),
-        sale_rate: Number(r.saleRate || r.mrp || 0),
-        qty_packs: Math.max(1, r.qtyPacks),
-        free_qty_base: Math.max(0, r.freeQtyPacks),
-      })),
+      p_bill_total: billTotal,
+      p_items: items,
     };
 
     setCommitting(true);
@@ -539,7 +645,7 @@ export default function PurchaseScanPage() {
                                       ? {
                                           ...r,
                                           name: val,
-                                          productId: match?.id ?? r.productId,
+                                          productId: match?.id ?? null,
                                         }
                                       : r
                                   )
@@ -614,7 +720,7 @@ export default function PurchaseScanPage() {
                                         ...r,
                                         qtyPacks: Math.max(
                                           1,
-                                          Number(e.target.value)
+                                          toSafeNonNegativeInt(e.target.value)
                                         ),
                                       }
                                     : r
@@ -633,9 +739,8 @@ export default function PurchaseScanPage() {
                                   r.rowId === row.rowId
                                     ? {
                                         ...r,
-                                        freeQtyPacks: Math.max(
-                                          0,
-                                          Number(e.target.value)
+                                        freeQtyPacks: toSafeNonNegativeInt(
+                                          e.target.value
                                         ),
                                       }
                                     : r
@@ -705,6 +810,26 @@ export default function PurchaseScanPage() {
                                 prev.map((r) =>
                                   r.rowId === row.rowId
                                     ? { ...r, gstRate: e.target.value }
+                                    : r
+                                )
+                              )
+                            }
+                          />
+                          <Input
+                            label="Discount %"
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.01"
+                            value={row.discountPercent}
+                            onChange={(e) =>
+                              setRows((prev) =>
+                                prev.map((r) =>
+                                  r.rowId === row.rowId
+                                    ? {
+                                        ...r,
+                                        discountPercent: e.target.value,
+                                      }
                                     : r
                                 )
                               )

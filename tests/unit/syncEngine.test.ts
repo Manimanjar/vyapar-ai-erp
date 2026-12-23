@@ -120,6 +120,38 @@ describe("OfflineSyncEngine", () => {
     expect(executor).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps queue pending without burning retries on transient network errors", async () => {
+    await engine.enqueue(
+      "create_sale_invoice",
+      SAMPLE_INVOICE_PAYLOAD,
+      "33333333-3333-4333-8333-333333333333"
+    );
+    await engine.enqueue(
+      "create_sale_invoice",
+      SAMPLE_INVOICE_PAYLOAD,
+      "44444444-4444-4444-8444-444444444444"
+    );
+
+    const offlineExecutor = vi.fn(async () => {
+      throw new Error("Failed to fetch");
+    });
+
+    const offlineRun = await engine.processQueue(offlineExecutor);
+    expect(offlineExecutor).toHaveBeenCalledTimes(1);
+    expect(offlineRun.synced).toBe(0);
+    expect(offlineRun.failed).toBe(0);
+    expect(offlineRun.pendingCount).toBe(2);
+    expect(offlineRun.failedCount).toBe(0);
+
+    const queuedAfterFailure = await db.syncQueue.toArray();
+    expect(queuedAfterFailure.every((q) => q.retryCount === 0)).toBe(true);
+    expect(queuedAfterFailure.every((q) => q.status === "pending")).toBe(true);
+
+    const onlineRun = await engine.processQueue(async () => {});
+    expect(onlineRun.synced).toBe(2);
+    expect(onlineRun.pendingCount).toBe(0);
+  });
+
   it("recovers rows stranded in syncing after a crash and processes them", async () => {
     const queued = await engine.enqueue(
       "create_sale_invoice",

@@ -46,6 +46,9 @@ export default function DeliveriesPage() {
   const [signatureData, setSignatureData] = useState<string | null>(null);
   const [podPhotoUrl, setPodPhotoUrl] = useState<string | null>(null);
   const [uploadingPod, setUploadingPod] = useState(false);
+  const [updatingDeliveryId, setUpdatingDeliveryId] = useState<string | null>(
+    null
+  );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const pushToast = useCallback((type: ToastType, message: string) => {
@@ -150,36 +153,96 @@ export default function DeliveriesPage() {
     }
   };
 
-  const handleUpdateDelivery = async (
+  const openCompletionModal = (delivery: Delivery) => {
+    setActiveDelivery(delivery);
+    setCollectedAmt(String(delivery.amount_collected ?? 0));
+    setCollectionMode(delivery.collection_mode === "upi" ? "upi" : "cash");
+    setSignatureData(null);
+    setPodPhotoUrl(delivery.pod_photo_url ?? null);
+  };
+
+  const closeCompletionModal = () => {
+    setActiveDelivery(null);
+    setCollectedAmt("0");
+    setCollectionMode("cash");
+    setSignatureData(null);
+    setPodPhotoUrl(null);
+  };
+
+  // Progress transitions (assigned -> out_for_delivery) must only touch the
+  // status column; they must never overwrite collection/POD fields captured
+  // for a different visit.
+  const handleAdvanceStatus = async (
     deliveryId: string,
     status: DeliveryStatus
   ) => {
     const supabase = getSupabaseClient();
     if (!supabase || !shop) return;
 
-    const { error } = await supabase
-      .from("deliveries")
-      .update({
-        status,
-        amount_collected: Number(collectedAmt) || 0,
-        collection_mode: collectionMode,
-        pod_photo_url: podPhotoUrl,
-        pod_signature_data: signatureData,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", deliveryId)
-      .eq("shop_id", shop.id);
+    setUpdatingDeliveryId(deliveryId);
+    try {
+      const { error } = await supabase
+        .from("deliveries")
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq("id", deliveryId)
+        .eq("shop_id", shop.id);
 
-    if (error) {
-      pushToast("error", error.message);
+      if (error) {
+        pushToast("error", error.message);
+        return;
+      }
+      await loadData();
+      pushToast("success", `Delivery marked ${status}.`);
+    } finally {
+      setUpdatingDeliveryId(null);
+    }
+  };
+
+  const handleCompleteDelivery = async (
+    deliveryId: string,
+    status: "delivered" | "failed"
+  ) => {
+    const supabase = getSupabaseClient();
+    if (!supabase || !shop) return;
+
+    const entered = Number(collectedAmt);
+    if (!Number.isFinite(entered) || entered < 0) {
+      pushToast("error", "Enter a valid collected amount (0 or more).");
       return;
     }
+    const collected = Math.round(entered * 100) / 100;
 
-    setActiveDelivery(null);
-    setSignatureData(null);
-    setPodPhotoUrl(null);
-    await loadData();
-    pushToast("success", `Delivery marked ${status}.`);
+    setUpdatingDeliveryId(deliveryId);
+    try {
+      const updatePayload =
+        status === "delivered"
+          ? {
+              status,
+              amount_collected: collected,
+              collection_mode: collectionMode,
+              pod_photo_url: podPhotoUrl,
+              pod_signature_data: signatureData,
+              updated_at: new Date().toISOString(),
+            }
+          : { status, updated_at: new Date().toISOString() };
+
+      const { error } = await supabase
+        .from("deliveries")
+        .update(updatePayload)
+        .eq("id", deliveryId)
+        .eq("shop_id", shop.id);
+
+      if (error) {
+        pushToast("error", error.message);
+        return;
+      }
+
+      closeCompletionModal();
+      await loadData();
+      pushToast("success", `Delivery marked ${status}.`);
+    } finally {
+      setUpdatingDeliveryId(null);
+    }
   };
 
   return (
@@ -241,8 +304,9 @@ export default function DeliveriesPage() {
                         type="button"
                         size="sm"
                         variant="secondary"
+                        loading={updatingDeliveryId === del.id}
                         onClick={() =>
-                          void handleUpdateDelivery(del.id, "out_for_delivery")
+                          void handleAdvanceStatus(del.id, "out_for_delivery")
                         }
                       >
                         <Truck className="h-3.5 w-3.5" />
@@ -253,10 +317,7 @@ export default function DeliveriesPage() {
                       <Button
                         type="button"
                         size="sm"
-                        onClick={() => {
-                          setActiveDelivery(del);
-                          setCollectedAmt(String(del.amount_collected));
-                        }}
+                        onClick={() => openCompletionModal(del)}
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Complete / POD
@@ -318,7 +379,7 @@ export default function DeliveriesPage() {
         {/* Complete / POD Modal */}
         <Modal
           open={Boolean(activeDelivery)}
-          onClose={() => setActiveDelivery(null)}
+          onClose={closeCompletionModal}
           title="Proof of Delivery (POD)"
         >
           {activeDelivery ? (
@@ -363,15 +424,16 @@ export default function DeliveriesPage() {
                 />
               </label>
 
-              <SignaturePad onChange={setSignatureData} />
+              <SignaturePad key={activeDelivery.id} onChange={setSignatureData} />
 
               <div className="flex justify-between gap-2 pt-2">
                 <Button
                   type="button"
                   variant="danger"
                   size="sm"
+                  loading={updatingDeliveryId === activeDelivery.id}
                   onClick={() =>
-                    void handleUpdateDelivery(activeDelivery.id, "failed")
+                    void handleCompleteDelivery(activeDelivery.id, "failed")
                   }
                 >
                   <XCircle className="h-4 w-4" />
@@ -380,8 +442,9 @@ export default function DeliveriesPage() {
                 <Button
                   type="button"
                   size="sm"
+                  loading={updatingDeliveryId === activeDelivery.id}
                   onClick={() =>
-                    void handleUpdateDelivery(activeDelivery.id, "delivered")
+                    void handleCompleteDelivery(activeDelivery.id, "delivered")
                   }
                 >
                   <CheckCircle2 className="h-4 w-4" />

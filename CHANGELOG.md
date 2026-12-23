@@ -5,6 +5,31 @@ All notable changes to **VyaparAI ERP** by **Mani PP** will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- **In-App Update Detection & Prompt**: Builds write `public/version.json` (`version`, `buildId`, `commit`, `builtAt`) via `scripts/generate-version.mjs` and inline `NEXT_PUBLIC_APP_VERSION` / `NEXT_PUBLIC_BUILD_ID`. Open clients poll on mount, focus, visibility change, reconnect, and every 5 minutes; `UpdatePrompt` offers **Update Now** (unregister service workers, clear caches, cache-busted reload) or **Later** (per build/session).
+- **Shared Local Business Date Helpers** (`src/lib/date/localDate.ts`): `toLocalDateIso`, `localDaysAgoIso`, `firstDayOfLocalMonthIso`.
+- **Supabase Pagination Helpers** (`src/lib/supabase/fetchAll.ts`): `fetchAllRows` / `chunkArray` to read past the 1,000-row API cap and avoid oversized `.in()` filters.
+- **SQL Migration `0007_purchase_bill_hardening.sql`**: validates and hardens `commit_purchase_bill` (row discounts, server-derived totals, malformed input guards) and `submit_b2b_order` (duplicate products, strict qty, live stock checks); exposes `available_qty_base` in `get_public_catalog`.
+
+### Fixed
+- **Business Dates (BUG-021)**: Replaced UTC `toISOString().slice(0, 10)` across billing, dashboard, insights, inventory export, reports, settings print, and `inventoryService` with local-calendar dates so IST night-time entries land on the correct day.
+- **Reports & Full Backup (BUG-022)**: Paginated invoice/item/party/product/ledger exports, chunked `invoice_items` lookups, surfaced export errors, and included `invoice_items`, `sales_orders`, `deliveries`, and `shop_sequences` in full shop backups.
+- **GSTR-1 CSV (BUG-023)**: Proper RFC-4180 escaping for commas, quotes, and newlines.
+- **Smart Khata (BUG-024)**: Derives receipt/payout direction from party type with explicit selector for `both`, validates finite positive amounts, guards race conditions on party switching, and shows local ledger dates.
+- **Deliveries (BUG-025)**: Status-only `out_for_delivery` action no longer opens the completion flow; completion modal state resets, validates collected amount, and only writes collection/POD fields for `delivered`; signature pad is keyed per delivery.
+- **Field Orders (BUG-026)**: Handles clipboard rejection, validates orders with Zod, persists and displays server-consistent `estimated_total`, and uses safe non-negative integer quantity input.
+- **Purchase Scan & RPC (BUG-027)**: Safe numeric parsing of AI output, NaN-safe qty/free inputs, clears stale product match on name edits, exposes Discount %, validates rows, converts free packs to base units, and sends `discount_percent`; server RPC now applies row discounts and rejects mismatched bill totals.
+- **Offline Sync & Auto-Sync (BUG-028)**: Transient connectivity failures return items to `pending` without consuming retries and stop the pass; `AppShell` auto-drains the queue on mount, reconnect, and new enqueue.
+- **Settings (BUG-029)**: Invite-code clipboard failures are handled; member role/active updates are scoped to `shop_id`; AI config load/save/reset handle non-JSON/error responses and unknown providers.
+- **Catalog Cart Caps (BUG-031)**: Public catalog stocks are capped at available quantity with low-stock hints and a `1,000,000` max-order-qty validator.
+- **POD Validator (BUG-032)**: `deliveryUpdateSchema.pod_photo_url` accepts both Supabase storage paths and HTTPS URLs while rejecting traversal.
+
+### Security
+- **PIN Lock Hardening (BUG-030)**: New PINs use salted PBKDF2-SHA256 (120,000 iterations); legacy SHA-256 hashes transparently upgrade after unlock; 5 wrong attempts trigger a 30-second cooldown reflected in `PinLockOverlay`.
+- **SQL Hardening (0007)**: `commit_purchase_bill` now bounds every quantity/rate/GST/discount field and derives bill totals server-side; `submit_b2b_order` enforces unique products, strict 10-digit mobile, and available non-expired stock.
+
 ## [1.0.2] - 2026-12-23
 
 ### Added

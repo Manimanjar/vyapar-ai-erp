@@ -1,13 +1,22 @@
 "use client";
 
 import React, { useState } from "react";
-import { Download, FileJson, HardDriveDownload } from "lucide-react";
+import { AlertTriangle, Download, FileJson, HardDriveDownload } from "lucide-react";
 import { RoleGuard } from "@/components/auth/RoleGuard";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button, Card, Input } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { buildGstr1Report, gstr1ToCsv } from "@/lib/analytics/gstr1";
+import {
+  chunkArray,
+  fetchAllRows,
+  type RangeQuery,
+} from "@/lib/supabase/fetchAll";
 import { getSupabaseClient } from "@/lib/supabase/client";
+import {
+  firstDayOfLocalMonthIso,
+  toLocalDateIso,
+} from "@/lib/date/localDate";
 import type { Invoice, InvoiceItem } from "@/types/database";
 
 function triggerDownload(filename: string, content: string, mime: string) {
@@ -20,42 +29,68 @@ function triggerDownload(filename: string, content: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
+function fetchAllFrom<T>(
+  supabase: NonNullable<ReturnType<typeof getSupabaseClient>>,
+  table: string,
+  shopId: string,
+  orderColumn = "id"
+): Promise<T[]> {
+  return fetchAllRows<T>(
+    () =>
+      supabase
+        .from(table)
+        .select("*")
+        .eq("shop_id", shopId)
+        .order(orderColumn, { ascending: true }) as unknown as RangeQuery<T>
+  );
+}
+
 export default function ReportsPage() {
   const { shop } = useAuth();
-  const [dateFrom, setDateFrom] = useState(() => {
-    const d = new Date();
-    d.setDate(1);
-    return d.toISOString().slice(0, 10);
-  });
-  const [dateTo, setDateTo] = useState(() =>
-    new Date().toISOString().slice(0, 10)
-  );
+  const [dateFrom, setDateFrom] = useState(() => firstDayOfLocalMonthIso());
+  const [dateTo, setDateTo] = useState(() => toLocalDateIso());
   const [exporting, setExporting] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleGstr1Export = async (format: "csv" | "json") => {
     const supabase = getSupabaseClient();
-    if (!supabase || !shop) return;
+    if (!supabase || !shop) {
+      setErrorMessage("Supabase is not configured.");
+      return;
+    }
+    if (!dateFrom || !dateTo || dateFrom > dateTo) {
+      setErrorMessage("Choose a valid date range (From date must be on or before To date).");
+      return;
+    }
 
+    setErrorMessage(null);
     setExporting(true);
     try {
-      const { data: invData } = await supabase
-        .from("invoices")
-        .select("*")
-        .eq("shop_id", shop.id)
-        .gte("invoice_date", dateFrom)
-        .lte("invoice_date", dateTo);
+      const invoices = await fetchAllRows<Invoice>(
+        () =>
+          supabase
+            .from("invoices")
+            .select("*")
+            .eq("shop_id", shop.id)
+            .gte("invoice_date", dateFrom)
+            .lte("invoice_date", dateTo)
+            .order("invoice_date", { ascending: true })
+            .order("id", { ascending: true }) as unknown as RangeQuery<Invoice>
+      );
 
-      const invoices = (invData as Invoice[] | null) ?? [];
       const invIds = invoices.map((i) => i.id);
-
-      let items: InvoiceItem[] = [];
-      if (invIds.length > 0) {
-        const { data: itemData } = await supabase
-          .from("invoice_items")
-          .select("*")
-          .in("invoice_id", invIds);
-        items = (itemData as InvoiceItem[] | null) ?? [];
+      const items: InvoiceItem[] = [];
+      for (const idChunk of chunkArray(invIds, 100)) {
+        const chunkItems = await fetchAllRows<InvoiceItem>(
+          () =>
+            supabase
+              .from("invoice_items")
+              .select("*")
+              .in("invoice_id", idChunk)
+              .order("id", { ascending: true }) as unknown as RangeQuery<InvoiceItem>
+        );
+        items.push(...chunkItems);
       }
 
       const report = buildGstr1Report(invoices, items);
@@ -72,6 +107,10 @@ export default function ReportsPage() {
           "application/json"
         );
       }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to export GSTR-1 report."
+      );
     } finally {
       setExporting(false);
     }
@@ -79,35 +118,61 @@ export default function ReportsPage() {
 
   const handleFullBackup = async () => {
     const supabase = getSupabaseClient();
-    if (!supabase || !shop) return;
+    if (!supabase || !shop) {
+      setErrorMessage("Supabase is not configured.");
+      return;
+    }
 
+    setErrorMessage(null);
     setBackingUp(true);
     try {
-      const [parties, products, batches, invoices, creditNotes, ledger] =
-        await Promise.all([
-          supabase.from("parties").select("*").eq("shop_id", shop.id),
-          supabase.from("products").select("*").eq("shop_id", shop.id),
-          supabase.from("batches").select("*").eq("shop_id", shop.id),
-          supabase.from("invoices").select("*").eq("shop_id", shop.id),
-          supabase.from("credit_notes").select("*").eq("shop_id", shop.id),
-          supabase.from("ledger_entries").select("*").eq("shop_id", shop.id),
-        ]);
+      const [
+        parties,
+        products,
+        batches,
+        invoices,
+        invoiceItems,
+        creditNotes,
+        ledgerEntries,
+        salesOrders,
+        deliveries,
+        shopSequences,
+      ] = await Promise.all([
+        fetchAllFrom<unknown>(supabase, "parties", shop.id),
+        fetchAllFrom<unknown>(supabase, "products", shop.id),
+        fetchAllFrom<unknown>(supabase, "batches", shop.id),
+        fetchAllFrom<unknown>(supabase, "invoices", shop.id),
+        fetchAllFrom<unknown>(supabase, "invoice_items", shop.id),
+        fetchAllFrom<unknown>(supabase, "credit_notes", shop.id),
+        fetchAllFrom<unknown>(supabase, "ledger_entries", shop.id),
+        fetchAllFrom<unknown>(supabase, "sales_orders", shop.id),
+        fetchAllFrom<unknown>(supabase, "deliveries", shop.id),
+        fetchAllFrom<unknown>(supabase, "shop_sequences", shop.id, "fy_code"),
+      ]);
 
       const backup = {
         exportedAt: new Date().toISOString(),
         shop,
-        parties: parties.data ?? [],
-        products: products.data ?? [],
-        batches: batches.data ?? [],
-        invoices: invoices.data ?? [],
-        creditNotes: creditNotes.data ?? [],
-        ledgerEntries: ledger.data ?? [],
+        parties,
+        products,
+        batches,
+        invoices,
+        invoiceItems,
+        creditNotes,
+        ledgerEntries,
+        salesOrders,
+        deliveries,
+        shopSequences,
       };
 
       triggerDownload(
-        `vyapar-backup-${shop.slug}-${new Date().toISOString().slice(0, 10)}.json`,
+        `vyapar-backup-${shop.slug}-${toLocalDateIso()}.json`,
         JSON.stringify(backup, null, 2),
         "application/json"
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to create shop backup."
       );
     } finally {
       setBackingUp(false);
@@ -127,6 +192,16 @@ export default function ReportsPage() {
               backup.
             </p>
           </div>
+
+          {errorMessage ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <p>{errorMessage}</p>
+            </div>
+          ) : null}
 
           <Card
             title="GSTR-1 Export"
@@ -169,7 +244,7 @@ export default function ReportsPage() {
 
           <Card
             title="Full Shop Backup"
-            description="Downloads a timestamped JSON snapshot of shop profile, parties, products, batches, invoices, credit notes, and ledger entries (zero secrets)."
+            description="Downloads a timestamped JSON snapshot of shop profile, parties, products, batches, invoices with line items, credit notes, ledger entries, orders, deliveries, and invoice sequences (zero secrets)."
           >
             <Button
               type="button"

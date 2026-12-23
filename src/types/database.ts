@@ -329,6 +329,7 @@ export interface CommitPurchaseBillItemInput {
   sale_rate: number;
   qty_packs: number;
   free_qty_base?: number;
+  discount_percent?: number;
 }
 
 export interface CommitPurchaseBillParams {
@@ -366,6 +367,7 @@ export interface PublicCatalogProduct {
   sale_rate: number;
   mrp: number;
   in_stock: boolean;
+  available_qty_base?: number;
 }
 
 export interface PublicCatalogResponse {

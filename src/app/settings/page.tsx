@@ -25,6 +25,7 @@ import {
   DEVELOPER_NAME,
 } from "@/config/brand";
 import { useAuth } from "@/context/AuthContext";
+import { toLocalDateIso } from "@/lib/date/localDate";
 import { clearPinLock, setPinLock } from "@/lib/auth/pinLock";
 import {
   isWebBluetoothSupported,
@@ -87,6 +88,7 @@ export default function SettingsPage() {
 
   const isAdminOrOwner =
     roleAssignment?.role === "owner" || roleAssignment?.role === "admin";
+  const isOwner = roleAssignment?.role === "owner";
 
   const [activeTab, setActiveTab] = useState("shop");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -185,11 +187,34 @@ export default function SettingsPage() {
         }
       );
       if (!res.ok) return;
-      const data = (await res.json()) as AiConfigMetadata;
-      setAiMeta(data);
-      setAiProvider(data.provider);
-      setAiModel(data.model);
-      setAiBaseUrl(data.baseUrl ?? AI_PRESETS[data.provider].baseUrl);
+      const data = (await res.json()) as Partial<AiConfigMetadata>;
+      if (
+        typeof data.provider !== "string" ||
+        !Object.prototype.hasOwnProperty.call(AI_PRESETS, data.provider)
+      ) {
+        return;
+      }
+      const provider = data.provider as AiProvider;
+      const storedBaseUrl =
+        typeof data.baseUrl === "string" && data.baseUrl ? data.baseUrl : null;
+      setAiMeta({
+        provider,
+        model:
+          typeof data.model === "string" && data.model
+            ? data.model
+            : AI_PRESETS[provider].model,
+        baseUrl: storedBaseUrl,
+        hasCustomKey: Boolean(data.hasCustomKey),
+        keyLast4: typeof data.keyLast4 === "string" ? data.keyLast4 : null,
+        usingFallbackDefault: Boolean(data.usingFallbackDefault),
+      });
+      setAiProvider(provider);
+      setAiModel(
+        typeof data.model === "string" && data.model
+          ? data.model
+          : AI_PRESETS[provider].model
+      );
+      setAiBaseUrl(storedBaseUrl ?? AI_PRESETS[provider].baseUrl);
     } catch {
       // Edge function may not be deployed yet in local dev
     }
@@ -225,14 +250,31 @@ export default function SettingsPage() {
           apiKey: aiApiKey.trim() || undefined,
         }),
       });
-      const json = (await res.json()) as AiConfigMetadata & { error?: string };
+      let json: (AiConfigMetadata & { error?: string }) | null = null;
+      try {
+        json = (await res.json()) as AiConfigMetadata & { error?: string };
+      } catch {
+        json = null;
+      }
       if (!res.ok) {
-        pushToast("error", json.error ?? "Failed to update AI settings");
+        pushToast(
+          "error",
+          json?.error ?? `Failed to update AI settings (HTTP ${res.status})`
+        );
+        return;
+      }
+      if (!json) {
+        pushToast("error", "AI configuration response was malformed.");
         return;
       }
       setAiMeta(json);
       setAiApiKey("");
       pushToast("success", "Encrypted AI provider configuration saved.");
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to update AI settings"
+      );
     } finally {
       setSavingAi(false);
     }
@@ -252,12 +294,24 @@ export default function SettingsPage() {
         body: JSON.stringify({ shop_id: shop.id }),
       });
       if (!res.ok) {
-        pushToast("error", "Failed to reset custom API key");
+        let message = `Failed to reset custom API key (HTTP ${res.status})`;
+        try {
+          const json = (await res.json()) as { error?: string };
+          if (json.error) message = json.error;
+        } catch {
+          // Non-JSON error response; keep the HTTP status message.
+        }
+        pushToast("error", message);
         return;
       }
       setAiApiKey("");
       await loadAiConfig();
       pushToast("success", "Custom API key cleared. Using fallback default.");
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to reset custom API key"
+      );
     } finally {
       setSavingAi(false);
     }
@@ -287,10 +341,17 @@ export default function SettingsPage() {
 
   const handleCopyInviteCode = async () => {
     if (!shop?.invite_code) return;
-    await navigator.clipboard.writeText(shop.invite_code);
-    setCopiedCode(true);
-    pushToast("success", "Invite code copied to clipboard.");
-    window.setTimeout(() => setCopiedCode(false), 2000);
+    try {
+      await navigator.clipboard.writeText(shop.invite_code);
+      setCopiedCode(true);
+      pushToast("success", "Invite code copied to clipboard.");
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      pushToast(
+        "error",
+        "Could not copy invite code. Select and copy it manually."
+      );
+    }
   };
 
   const handleRegenerateInviteCode = async () => {
@@ -314,11 +375,16 @@ export default function SettingsPage() {
 
   const handleMemberRoleChange = async (memberId: string, nextRole: UserRole) => {
     const supabase = getSupabaseClient();
-    if (!supabase) return;
+    if (!supabase || !shop) return;
+    if (!ASSIGNABLE_ROLES.some((r) => r.value === nextRole)) {
+      pushToast("error", "That role cannot be assigned from this screen.");
+      return;
+    }
     const { error } = await supabase
       .from("users_roles")
       .update({ role: nextRole })
-      .eq("id", memberId);
+      .eq("id", memberId)
+      .eq("shop_id", shop.id);
     if (error) {
       pushToast("error", error.message);
       return;
@@ -332,11 +398,12 @@ export default function SettingsPage() {
     currentActive: boolean
   ) => {
     const supabase = getSupabaseClient();
-    if (!supabase) return;
+    if (!supabase || !shop) return;
     const { error } = await supabase
       .from("users_roles")
       .update({ is_active: !currentActive })
-      .eq("id", memberId);
+      .eq("id", memberId)
+      .eq("shop_id", shop.id);
     if (error) {
       pushToast("error", error.message);
       return;
@@ -475,7 +542,7 @@ export default function SettingsPage() {
                         shopGstin: gstin || null,
                         shopPhone: shop?.phone,
                         invoiceNo: "TEST-0001",
-                        invoiceDate: new Date().toISOString().slice(0, 10),
+                        invoiceDate: toLocalDateIso(),
                         partyName: "Test Print",
                         items: [
                           {
@@ -646,8 +713,8 @@ export default function SettingsPage() {
                       key: "role",
                       header: "Role",
                       render: (m) =>
-                        m.role === "owner" ? (
-                          <Badge tone="indigo">OWNER</Badge>
+                        m.role === "owner" || (m.role === "admin" && !isOwner) ? (
+                          <Badge tone="indigo">{m.role.toUpperCase()}</Badge>
                         ) : (
                           <Select
                             value={m.role}
@@ -675,7 +742,8 @@ export default function SettingsPage() {
                       header: "Action",
                       align: "right",
                       render: (m) =>
-                        m.role === "owner" ? null : (
+                        m.role === "owner" ||
+                        (m.role === "admin" && !isOwner) ? null : (
                           <Button
                             type="button"
                             size="sm"
@@ -697,7 +765,7 @@ export default function SettingsPage() {
           {activeTab === "security" ? (
             <Card
               title="Device Privacy & 4-Digit PIN Lock"
-              description="Stored locally as a salted SHA-256 hash. Auto-locks after idle minutes."
+              description="Stored locally as a salted PBKDF2-SHA256 hash (legacy hashes upgrade on next unlock). Auto-locks after idle minutes; 5 wrong attempts trigger a 30s cooldown."
               actions={
                 <Badge tone={pinEnabled ? "emerald" : "neutral"}>
                   <Shield className="h-3 w-3" />

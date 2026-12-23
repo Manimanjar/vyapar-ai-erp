@@ -6,6 +6,7 @@ import { RoleGuard } from "@/components/auth/RoleGuard";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge, Button, Card, Table, Tabs } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { localDaysAgoIso, toLocalDateIso } from "@/lib/date/localDate";
 import {
   computeReorderSuggestions,
   exportReorderToCsv,
@@ -21,6 +22,7 @@ import {
   listParties,
   syncPartiesFromSupabase,
 } from "@/lib/services/partyService";
+import { chunkArray, fetchAllRows, type RangeQuery } from "@/lib/supabase/fetchAll";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import type { Party } from "@/types/database";
 
@@ -52,63 +54,88 @@ export default function InsightsPage() {
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const cutoff60 = new Date(Date.now() - 60 * 86400_000)
-      .toISOString()
-      .slice(0, 10);
-    const cutoff30 = new Date(Date.now() - 30 * 86400_000)
-      .toISOString()
-      .slice(0, 10);
+    const cutoff60 = localDaysAgoIso(60);
+    const cutoff30 = localDaysAgoIso(30);
 
-    const { data: recentInvoices } = await supabase
-      .from("invoices")
-      .select("id, invoice_date")
-      .eq("shop_id", shop.id)
-      .eq("status", "posted")
-      .gte("invoice_date", cutoff60);
+    try {
+      const invRows = await fetchAllRows<{
+        id: string;
+        invoice_date: string;
+      }>(
+        () =>
+          supabase
+            .from("invoices")
+            .select("id, invoice_date")
+            .eq("shop_id", shop.id)
+            .eq("status", "posted")
+            .gte("invoice_date", cutoff60)
+            .order("id", { ascending: true }) as unknown as RangeQuery<{
+            id: string;
+            invoice_date: string;
+          }>
+      );
+      if (invRows.length === 0) {
+        setSales30d([]);
+        setSoldProductIds60d(new Set());
+        return;
+      }
 
-    const invRows =
-      (recentInvoices as Array<{ id: string; invoice_date: string }> | null) ??
-      [];
-    if (invRows.length === 0) {
+      const invDateMap = new Map(invRows.map((r) => [r.id, r.invoice_date]));
+      const lineRows: Array<{
+        invoice_id: string;
+        product_id: string;
+        qty_base: number;
+      }> = [];
+      for (const ids of chunkArray(
+        invRows.map((r) => r.id),
+        100
+      )) {
+        const chunk = await fetchAllRows<{
+          invoice_id: string;
+          product_id: string;
+          qty_base: number;
+        }>(
+          () =>
+            supabase
+              .from("invoice_items")
+              .select("invoice_id, product_id, qty_base")
+              .in("invoice_id", ids)
+              .order("id", { ascending: true }) as unknown as RangeQuery<{
+              invoice_id: string;
+              product_id: string;
+              qty_base: number;
+            }>
+        );
+        lineRows.push(...chunk);
+      }
+
+      const velocityMap = new Map<string, number>();
+      const sold60 = new Set<string>();
+
+      for (const line of lineRows) {
+        sold60.add(line.product_id);
+        const invDate = invDateMap.get(line.invoice_id) ?? "";
+        if (invDate >= cutoff30) {
+          velocityMap.set(
+            line.product_id,
+            (velocityMap.get(line.product_id) ?? 0) + line.qty_base
+          );
+        }
+      }
+
+      setSoldProductIds60d(sold60);
+      setSales30d(
+        Array.from(velocityMap.entries()).map(
+          ([productId, qtyBaseSold30d]) => ({
+            productId,
+            qtyBaseSold30d,
+          })
+        )
+      );
+    } catch {
       setSales30d([]);
       setSoldProductIds60d(new Set());
-      return;
     }
-
-    const invDateMap = new Map(invRows.map((r) => [r.id, r.invoice_date]));
-    const { data: lineRows } = await supabase
-      .from("invoice_items")
-      .select("invoice_id, product_id, qty_base")
-      .in(
-        "invoice_id",
-        invRows.map((r) => r.id)
-      );
-
-    const velocityMap = new Map<string, number>();
-    const sold60 = new Set<string>();
-
-    for (const line of (lineRows as Array<{
-      invoice_id: string;
-      product_id: string;
-      qty_base: number;
-    }> | null) ?? []) {
-      sold60.add(line.product_id);
-      const invDate = invDateMap.get(line.invoice_id) ?? "";
-      if (invDate >= cutoff30) {
-        velocityMap.set(
-          line.product_id,
-          (velocityMap.get(line.product_id) ?? 0) + line.qty_base
-        );
-      }
-    }
-
-    setSoldProductIds60d(sold60);
-    setSales30d(
-      Array.from(velocityMap.entries()).map(([productId, qtyBaseSold30d]) => ({
-        productId,
-        qtyBaseSold30d,
-      }))
-    );
   }, [shop]);
 
   useEffect(() => {
@@ -164,7 +191,7 @@ export default function InsightsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `vyapar-reorder-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `vyapar-reorder-${toLocalDateIso()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

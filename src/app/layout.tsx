@@ -3,6 +3,7 @@ import "./globals.css";
 import { APP_NAME, APP_TAGLINE } from "@/config/brand";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { PwaRegister } from "@/components/PwaRegister";
+import { UpdatePrompt } from "@/components/UpdatePrompt";
 import { AuthProvider } from "@/context/AuthContext";
 import { PinLockOverlay } from "@/components/auth/PinLockOverlay";
 
@@ -24,6 +25,7 @@ export default function RootLayout({
           <AuthProvider>
             <PwaRegister />
             <PinLockOverlay />
+            <UpdatePrompt />
             {children}
           </AuthProvider>
         </ErrorBoundary>

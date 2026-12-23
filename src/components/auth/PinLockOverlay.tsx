@@ -1,10 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Lock, LogOut } from "lucide-react";
 import { Button, Input } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import {
+  getPinLockoutRemainingMs,
+  getRemainingPinAttempts,
+} from "@/lib/auth/pinLock";
 
 export function PinLockOverlay() {
   const router = useRouter();
@@ -12,19 +16,48 @@ export function PinLockOverlay() {
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
+  const [lockoutRemainingMs, setLockoutRemainingMs] = useState(0);
+
+  useEffect(() => {
+    if (!isLocked) return;
+    const refresh = () => setLockoutRemainingMs(getPinLockoutRemainingMs());
+    refresh();
+    const timer = window.setInterval(refresh, 500);
+    return () => window.clearInterval(timer);
+  }, [isLocked]);
 
   if (!isLocked) return null;
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    const remaining = getPinLockoutRemainingMs();
+    if (remaining > 0) {
+      setLockoutRemainingMs(remaining);
+      setError(
+        `Too many attempts. Try again in ${Math.ceil(remaining / 1000)}s.`
+      );
+      return;
+    }
     setChecking(true);
     try {
       const ok = await unlockApp(pin);
       if (!ok) {
-        setError("Incorrect 4-digit PIN");
+        const lockedFor = getPinLockoutRemainingMs();
+        if (lockedFor > 0) {
+          setLockoutRemainingMs(lockedFor);
+          setError(
+            `Too many attempts. Try again in ${Math.ceil(lockedFor / 1000)}s.`
+          );
+        } else {
+          const left = getRemainingPinAttempts();
+          setError(
+            `Incorrect 4-digit PIN. ${left} attempt${left === 1 ? "" : "s"} left.`
+          );
+        }
       } else {
         setPin("");
+        setLockoutRemainingMs(0);
       }
     } finally {
       setChecking(false);
@@ -61,8 +94,15 @@ export function PinLockOverlay() {
             error={error}
             autoFocus
           />
-          <Button type="submit" loading={checking} className="w-full">
-            Unlock
+          <Button
+            type="submit"
+            loading={checking}
+            disabled={lockoutRemainingMs > 0}
+            className="w-full"
+          >
+            {lockoutRemainingMs > 0
+              ? `Locked (${Math.ceil(lockoutRemainingMs / 1000)}s)`
+              : "Unlock"}
           </Button>
         </form>
         <div className="mt-4 border-t border-slate-800 pt-4">

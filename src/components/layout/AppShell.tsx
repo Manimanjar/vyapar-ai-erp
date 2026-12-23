@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -44,6 +44,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [conflictCount, setConflictCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
+  const syncingRef = useRef(false);
   const attentionCount = conflictCount + failedCount;
 
   useEffect(() => {
@@ -79,7 +80,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const handleSyncNow = useCallback(async () => {
-    if (!isOnline || syncing) return;
+    if (!isOnline || syncingRef.current) return;
+    syncingRef.current = true;
     setSyncing(true);
     try {
       const summary = await syncEngine.processQueue(executeSyncItemWithSupabase);
@@ -87,9 +89,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       setConflictCount(summary.conflictCount);
       setFailedCount(summary.failedCount);
     } finally {
+      syncingRef.current = false;
       setSyncing(false);
     }
-  }, [isOnline, syncing]);
+  }, [isOnline]);
+
+  // Auto-drain the offline queue when the app opens online, connectivity
+  // returns, or new work is queued while online. Transient network failures
+  // stop the pass without consuming retries, so this cannot loop.
+  useEffect(() => {
+    if (!isOnline || !shop) return;
+    let cancelled = false;
+
+    const maybeSync = async () => {
+      if (syncingRef.current || !navigator.onLine) return;
+      try {
+        const counts = await syncEngine.getCounts();
+        if (cancelled || counts.pendingCount === 0) return;
+        await handleSyncNow();
+      } catch {
+        // Queue counts unavailable (IndexedDB blocked); manual sync still works.
+      }
+    };
+
+    void maybeSync();
+    const onEnqueued = () => {
+      void maybeSync();
+    };
+    const onOnline = () => {
+      void maybeSync();
+    };
+    window.addEventListener("vyapar:sync-enqueued", onEnqueued);
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("vyapar:sync-enqueued", onEnqueued);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [isOnline, shop, handleSyncNow]);
 
   const allowedNav = useMemo(() => {
     const role = roleAssignment?.role ?? "owner";

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createInvoicePayloadSchema } from "@/lib/validators/billing";
 import { batchSchema } from "@/lib/validators/inventory";
+import {
+  deliveryUpdateSchema,
+  publicB2bOrderSchema,
+} from "@/lib/validators/field";
 import { shopSchema } from "@/lib/validators/shop";
 
 describe("validators", () => {
@@ -61,5 +65,52 @@ describe("validators", () => {
       ],
     });
     expect(badInvoice.success).toBe(false);
+  });
+
+  it("caps public B2B order quantities at 1,000,000 units", () => {
+    const base = {
+      shop_slug: "mani-medicals",
+      customer_name: "Sharma Medicals",
+      customer_phone: "9876543210",
+      items: [
+        {
+          product_id: "550e8400-e29b-41d4-a716-446655440002",
+          qty_base: 1000001,
+        },
+      ],
+    };
+    expect(publicB2bOrderSchema.safeParse(base).success).toBe(false);
+    expect(
+      publicB2bOrderSchema.safeParse({
+        ...base,
+        items: [{ ...base.items[0], qty_base: 25 }],
+      }).success
+    ).toBe(true);
+  });
+
+  it("accepts storage paths and URLs for POD photos but rejects path traversal", () => {
+    const base = {
+      delivery_id: "550e8400-e29b-41d4-a716-446655440000",
+      status: "delivered" as const,
+      amount_collected: 0,
+    };
+    expect(
+      deliveryUpdateSchema.safeParse({
+        ...base,
+        pod_photo_url: "550e8400-e29b-41d4-a716-446655440000/delivery.jpg",
+      }).success
+    ).toBe(true);
+    expect(
+      deliveryUpdateSchema.safeParse({
+        ...base,
+        pod_photo_url: "https://example.supabase.co/pod.jpg",
+      }).success
+    ).toBe(true);
+    expect(
+      deliveryUpdateSchema.safeParse({
+        ...base,
+        pod_photo_url: "../other-shop/photo.jpg",
+      }).success
+    ).toBe(false);
   });
 });

@@ -1,6 +1,8 @@
 import { offlineDb } from "@/lib/offline/db";
 import { syncEngine } from "@/lib/offline/syncEngine";
 import { getSupabaseClient } from "@/lib/supabase/client";
+import { fetchAllRows, type RangeQuery } from "@/lib/supabase/fetchAll";
+import { toLocalDateIso } from "@/lib/date/localDate";
 import type { BatchInput, ProductInput } from "@/lib/validators/inventory";
 import type { Batch, Product } from "@/types/database";
 
@@ -22,7 +24,7 @@ export interface InventoryProductSummary {
 }
 
 function getTodayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return toLocalDateIso();
 }
 
 function isNavigatorOnline(): boolean {
@@ -73,17 +75,40 @@ export async function syncInventoryFromSupabase(shopId: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) return;
 
-  const [{ data: prodData }, { data: batchData }, queued] = await Promise.all([
-    supabase
-      .from("products")
-      .select("*")
-      .eq("shop_id", shopId)
-      .order("name", { ascending: true }),
-    supabase
-      .from("batches")
-      .select("*")
-      .eq("shop_id", shopId)
-      .order("expiry_date", { ascending: true }),
+  const loadProducts = async (): Promise<Product[] | null> => {
+    try {
+      return await fetchAllRows<Product>(
+        () =>
+          supabase
+            .from("products")
+            .select("*")
+            .eq("shop_id", shopId)
+            .order("name", { ascending: true })
+            .order("id", { ascending: true }) as unknown as RangeQuery<Product>
+      );
+    } catch {
+      return null;
+    }
+  };
+  const loadBatches = async (): Promise<Batch[] | null> => {
+    try {
+      return await fetchAllRows<Batch>(
+        () =>
+          supabase
+            .from("batches")
+            .select("*")
+            .eq("shop_id", shopId)
+            .order("expiry_date", { ascending: true })
+            .order("id", { ascending: true }) as unknown as RangeQuery<Batch>
+      );
+    } catch {
+      return null;
+    }
+  };
+
+  const [prodData, batchData, queued] = await Promise.all([
+    loadProducts(),
+    loadBatches(),
     offlineDb.syncQueue
       .where("status")
       .anyOf(["pending", "syncing"])

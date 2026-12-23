@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IndianRupee,
   MessageCircle,
@@ -25,6 +25,7 @@ import {
   type ToastType,
 } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { toLocalDateIso } from "@/lib/date/localDate";
 import { buildUpiUri } from "@/lib/invoice/upiQr";
 import {
   listParties,
@@ -45,8 +46,10 @@ export default function KhataPage() {
   const [payAmount, setPayAmount] = useState("");
   const [payMode, setPayMode] = useState<PaymentMode>("cash");
   const [payNotes, setPayNotes] = useState("");
+  const [payDirection, setPayDirection] = useState<"receipt" | "payout">("receipt");
   const [recordingPay, setRecordingPay] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const ledgerRequestRef = useRef(0);
 
   const canRecordPayment =
     roleAssignment?.role === "owner" ||
@@ -72,22 +75,52 @@ export default function KhataPage() {
     void loadParties();
   }, [loadParties]);
 
+  const defaultDirectionFor = (party: Party): "receipt" | "payout" =>
+    party.type === "supplier" ? "payout" : "receipt";
+
   const openPartyDetail = async (party: Party) => {
+    const requestId = ledgerRequestRef.current + 1;
+    ledgerRequestRef.current = requestId;
     setSelectedParty(party);
+    setLedger([]);
+    setPayAmount("");
+    setPayNotes("");
+    setPayMode("cash");
+    setPayDirection(defaultDirectionFor(party));
     const supabase = getSupabaseClient();
     if (!supabase || !shop) {
-      setLedger([]);
       return;
     }
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("ledger_entries")
       .select("*")
       .eq("shop_id", shop.id)
       .eq("party_id", party.id)
       .order("created_at", { ascending: false })
       .limit(50);
+    if (requestId !== ledgerRequestRef.current) return;
+    if (error) {
+      setLedger([]);
+      return;
+    }
     setLedger((data as LedgerEntry[] | null) ?? []);
   };
+
+  const closePartyDetail = () => {
+    ledgerRequestRef.current += 1;
+    setSelectedParty(null);
+    setLedger([]);
+  };
+
+  // Direction is always derived from the party's role in the ledger:
+  // customers can only record receipts, suppliers can only record payouts,
+  // and "both" parties explicitly choose per transaction.
+  const isReceipt =
+    selectedParty?.type === "customer"
+      ? true
+      : selectedParty?.type === "supplier"
+      ? false
+      : payDirection === "receipt";
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,15 +131,19 @@ export default function KhataPage() {
       return;
     }
 
-    const amt = Number(payAmount);
-    if (!amt || amt <= 0) {
+    const entered = Number(payAmount);
+    if (!Number.isFinite(entered) || entered <= 0) {
+      pushToast("error", "Enter a valid positive amount.");
+      return;
+    }
+    const amt = Math.round(entered * 100) / 100;
+    if (amt <= 0) {
       pushToast("error", "Enter a valid positive amount.");
       return;
     }
 
     setRecordingPay(true);
     try {
-      const isReceipt = tab === "customer";
       const { error } = await supabase.rpc("record_party_payment", {
         p_shop_id: shop.id,
         p_party_id: selectedParty.id,
@@ -125,7 +162,10 @@ export default function KhataPage() {
       setPayNotes("");
       await loadParties();
       await openPartyDetail(selectedParty);
-      pushToast("success", "Payment recorded in ledger.");
+      pushToast(
+        "success",
+        isReceipt ? "Payment receipt recorded in ledger." : "Supplier payout recorded in ledger."
+      );
     } finally {
       setRecordingPay(false);
     }
@@ -300,7 +340,7 @@ export default function KhataPage() {
 
         <Modal
           open={Boolean(selectedParty)}
-          onClose={() => setSelectedParty(null)}
+          onClose={closePartyDetail}
           title={selectedParty ? `Ledger — ${selectedParty.name}` : "Ledger"}
         >
           {selectedParty ? (
@@ -310,11 +350,28 @@ export default function KhataPage() {
                   onSubmit={handleRecordPayment}
                   className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3"
                 >
-                  <p className="text-xs font-semibold text-indigo-300">
-                    {tab === "customer"
-                      ? "Record Payment Receipt"
-                      : "Record Supplier Payout"}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-indigo-300">
+                      {isReceipt
+                        ? "Record Payment Receipt"
+                        : "Record Supplier Payout"}
+                    </p>
+                    {selectedParty.type === "both" ? (
+                      <Select
+                        label="Direction"
+                        value={payDirection}
+                        onChange={(e) =>
+                          setPayDirection(
+                            e.target.value === "payout" ? "payout" : "receipt"
+                          )
+                        }
+                        options={[
+                          { value: "receipt", label: "Receipt from Party" },
+                          { value: "payout", label: "Payout to Party" },
+                        ]}
+                      />
+                    ) : null}
+                  </div>
                   <div className="grid gap-2 sm:grid-cols-3">
                     <Input
                       label="Amount (₹)"
@@ -369,7 +426,7 @@ export default function KhataPage() {
                           {entry.notes ?? entry.ref_type}
                         </p>
                         <p className="text-slate-500">
-                          {entry.created_at.slice(0, 10)}
+                          {toLocalDateIso(new Date(entry.created_at))}
                         </p>
                       </div>
                       <div className="text-right">
